@@ -1,3 +1,5 @@
+import pytest
+
 from gateway.stats.capture import SseUsageScanner, Usage, extract_usage
 
 
@@ -120,10 +122,11 @@ def test_responses_nonstream_usage_reasoning_only_output():
                                         output_tokens=30)
 
 
-def test_scanner_responses_completed_event():
+@pytest.mark.parametrize("status", ["completed", "incomplete", "failed"])
+def test_scanner_responses_terminal_event(status):
     s = SseUsageScanner()
     s.feed(b'data: {"type":"response.output_text.delta","delta":"H"}\n\n')
-    s.feed(b'data: {"type":"response.completed","response":{"usage":'
+    s.feed(b'data: {"type":"response.' + status.encode() + b'","response":{"usage":'
            b'{"input_tokens":100,"output_tokens":20,'
            b'"input_tokens_details":{"cached_tokens":80}}}}\n\n')
     assert s.usage == Usage(input_tokens=20, cache_read_tokens=80, output_tokens=20)

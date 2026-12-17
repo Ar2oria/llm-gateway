@@ -39,7 +39,11 @@ def fill_thinking_budget(
         return
     budgets = capabilities.thinking_budget
     desired = budgets.get(effort, DEFAULT_BUDGET.get(effort, 4096))
-    budget = min(desired, body.get("max_tokens", 0) - 1)
+    limit = body.get("max_tokens", 0)
+    # With a small explicit limit, split it evenly instead of disabling
+    # reasoning just because the preferred reply reserve exceeds the limit.
+    reserve = max(1, min(capabilities.reply_reserve, limit // 2))
+    budget = min(desired, limit - reserve)
     if budget < 1024:
         del body["thinking"]
     else:

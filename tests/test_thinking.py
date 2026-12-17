@@ -127,3 +127,78 @@ def test_non_claude_messages_provider_with_no_profile():
                                      "max_output_tokens": 32000, "reasoning": {"effort": "max"}})
     assert sent[0]["thinking"] == {"type": "enabled", "budget_tokens": 16384}
     assert sent[0]["output_config"] == {"effort": "max"}
+
+
+@pytest.mark.parametrize("model", ["gemini-4-neon", "deepseek-v4.1-flash", "provider/DeepSeek-R1"])
+@pytest.mark.parametrize("limit,expected_budget", [
+    (None, 16384), (4096, 2048), (20000, 11808), (32000, 16384),
+])
+def test_model_reserves_answer_tokens(model, limit, expected_budget):
+    sent = []
+    body = {"model": "my-alias", "input": "hi", "stream": True,
+            "reasoning": {"effort": "xhigh", "summary": "detailed"}}
+    if limit:
+        body["max_output_tokens"] = limit
+    with gateway(model, sent) as c:
+        assert c.post("/v1/responses", json=body).status_code == 200
+    total = sent[0]["max_tokens"]
+    assert total == (limit or 32000)
+    budget = sent[0]["thinking"]["budget_tokens"]
+    assert budget == expected_budget
+    assert total - budget >= (2048 if limit == 4096 else 8192)
+
+
+@pytest.mark.parametrize("ending", ["inline", "missing_stop", "empty", "max_tokens", "disconnect", "eof"])
+def test_neon_stream_after_thinking(ending):
+    events = [
+        {"type": "message_start", "message": {"id": "msg", "model": "gemini-4-neon"}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking"}},
+        {"type": "content_block_delta", "index": 0,
+         "delta": {"type": "thinking_delta", "thinking": "x" * 20000}},
+        {"type": "content_block_stop", "index": 0},
+    ]
+    if ending == "inline":
+        events.extend([
+            {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": "结果"}},
+            {"type": "content_block_stop", "index": 1},
+        ])
+    if ending == "missing_stop":
+        events.extend([
+            {"type": "content_block_start", "index": 1, "content_block": {"type": "text"}},
+            {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "结果"}},
+        ])
+    if ending not in ("disconnect", "eof"):
+        reason = "max_tokens" if ending == "max_tokens" else "end_turn"
+        events.extend([{"type": "message_delta", "delta": {"stop_reason": reason}, "usage": {"output_tokens": 5000}},
+                       {"type": "message_stop"}])
+
+    class Stream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for event in events:
+                yield f"data: {json.dumps(event)}\n\n".encode()
+            if ending == "disconnect":
+                raise httpx.ReadError("connection lost")
+
+    reply = httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Stream())
+    with gateway("gemini-4-neon", [], reply=reply) as c:
+        r = c.post("/v1/responses", json={"model": "my-alias", "input": "hi", "stream": True,
+                                          "reasoning": {"effort": "xhigh"}})
+    output = [json.loads(line[5:]) for line in r.text.splitlines() if line.startswith("data:")]
+    if ending in ("empty", "disconnect", "eof"):
+        assert output[-1]["type"] == "response.failed"
+        assert output[-1]["response"]["error"]["message"]
+        assert "response.completed" not in r.text
+    elif ending == "max_tokens":
+        assert output[-1]["type"] == "response.incomplete"
+    else:
+        assert [e["delta"] for e in output if e["type"] == "response.output_text.delta"] == ["结果"]
+        assert output[-1]["response"]["output"][-1]["content"][0]["text"] == "结果"
+
+
+def test_neon_buffered_reasoning_only_is_not_success():
+    reply = httpx.Response(200, json={"type": "message", "model": "gemini-4-neon",
+        "content": [{"type": "thinking", "thinking": "private"}], "stop_reason": "end_turn"})
+    with gateway("gemini-4-neon", [], reply=reply) as c:
+        r = c.post("/v1/responses", json={"model": "my-alias", "input": "hi"})
+    assert r.json()["status"] == "failed"
+    assert "private" not in r.json()["error"]["message"]

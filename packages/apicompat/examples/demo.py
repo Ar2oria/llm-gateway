@@ -12,12 +12,11 @@ import asyncio
 import json
 
 from apicompat import (
-    StreamCodec,
+    Conversion,
     astream,
     convert_request,
     convert_response,
     convert_stream,
-    encode_stream_terminator,
 )
 
 
@@ -114,10 +113,7 @@ asyncio.run(demo_async())
 # 5. Manual control: upstream died, still emit a clean terminator
 # ---------------------------------------------------------------------------
 
-codec = StreamCodec("openai_responses", "anthropic_messages")
-for chunk in upstream_sse[:2]:            # pretend the connection dropped here
-    for out in codec.feed(chunk):
-        pass
-terminator = encode_stream_terminator("anthropic_messages")
+session = Conversion("anthropic_messages", "openai_responses")
+terminator = session.interrupted()
 print("\n--- terminator after a dropped upstream ---")
 print(terminator.decode().rstrip("\n"))

@@ -64,16 +64,13 @@ ANTHROPIC_THINKING_ENVELOPE_PREFIX = "anthropic-thinking-v1:"
 
 #: Floor for ``max_output_tokens`` — very small values cause upstream API
 #: errors (sub2api's DefaultMinMaxOutputTokens).
-MIN_MAX_OUTPUT_TOKENS = 32000
+MIN_MAX_OUTPUT_TOKENS = 128
 
 #: Schema name emitted when the source protocol carried none. Responses
 #: requires the field on every ``json_schema`` format; Anthropic's
 #: ``output_format`` has no name slot, so a converted request always lands
 #: here.
 DEFAULT_SCHEMA_NAME = "structured_output"
-
-#: Default ``max_tokens`` when the source protocol does not carry one
-#: (Anthropic requires the field).
 
 _JSON_SEPARATORS = (",", ":")
 
@@ -2103,7 +2100,11 @@ class OpenAIResponsesEncoder:
     def _handle_message_stop(self) -> List[Dict[str, Any]]:
         if self._e_completed_sent:
             return []
-        events = self._close_current_item()
+        # Some relays omit the final content_block_stop before message_stop.
+        events = []
+        if self._e_item_type == "message" and self._e_text_accum:
+            events.extend(self._handle_block_stop())
+        events.extend(self._close_current_item())
         events.append(self._make_completed_event())
         self._e_completed_sent = True
         return events

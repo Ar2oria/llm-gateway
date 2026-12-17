@@ -17,15 +17,7 @@ import zlib
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 
-from apicompat import (
-    ModelCapabilities,
-    Protocol,
-    astream,
-    map_sse,
-    convert_request,
-    convert_response,
-    encode_stream_terminator,
-)
+from apicompat import Conversion, ModelCapabilities, Protocol
 from gateway.config import detect_format
 
 # Client-facing format (from detect_format) -> converter protocol.
@@ -48,13 +40,19 @@ _PROTOCOL_PATH = {
 
 @dataclass
 class ConvertStats:
-    path: str = ""
-    source: Protocol | None = None
-    target: Protocol | None = None
-    capabilities: ModelCapabilities = ModelCapabilities()
+    path: str
+    session: Conversion
+
+    @property
+    def source(self) -> Protocol:
+        return self.session.client
+
+    @property
+    def target(self) -> Protocol:
+        return self.session.upstream
 
     def need_convert(self):
-        return self.target is not None and self.source != self.target
+        return self.source != self.target
 
     def get_target_path(self):
         if not self.need_convert():
@@ -101,7 +99,8 @@ def get_convert_stats(path: str, pinned_protocol: str | None,
     """
     fmt = require_supported(path) if source_format is None else source_format
     target = Protocol[pinned_protocol.upper()] if pinned_protocol is not None else None
-    return ConvertStats(path, FORMAT_TO_PROTOCOL[fmt], target, capabilities)
+    source = FORMAT_TO_PROTOCOL[fmt]
+    return ConvertStats(path, Conversion(source, target or source, capabilities=capabilities))
 
 
 def protocol_convert(
@@ -109,21 +108,10 @@ def protocol_convert(
     data: dict,
 ) -> dict:
     """Convert protocols only. The caller applies model and prompt overrides."""
-    if not convert_stats.need_convert():
-        return data
-
-    source = convert_stats.source
-    target = convert_stats.target
-
-    stream = bool(data.get("stream"))
     try:
-        converted = convert_request(
-            source, target, data, stream=stream, capabilities=convert_stats.capabilities,
-        )
+        return convert_stats.session.request(data)
     except Exception as exc:
-        raise ConversionFailed(f"request conversion to {target} failed: {exc}") from exc
-
-    return converted
+        raise ConversionFailed(f"request conversion to {convert_stats.target} failed: {exc}") from exc
 
 
 def _decompress_content(content: bytes) -> bytes:
@@ -153,33 +141,11 @@ def convert_response_body(
         raise ConversionFailed("upstream returned non-JSON for protocol conversion") from exc
     if not isinstance(data, dict):
         raise ConversionFailed("upstream returned a non-object response")
-    # Upstream error responses (e.g. opencode's 403
-    # {"model": ..., "error": {...}}) carry no output/choices to convert —
-    # converting them as a normal body yields an empty assistant message and
-    # the real cause (e.g. user_blocked) is lost. Surface the error in the
-    # client protocol's error envelope instead. OpenAI-style targets already
-    # speak this error shape, so only Anthropic needs a rewrite.
-    if (isinstance(data.get("error"), dict)
-            and "output" not in data and "choices" not in data):
-        err = data["error"]
-        if convert_stats.source == Protocol.ANTHROPIC_MESSAGES:
-            return json.dumps({
-                "type": "error",
-                "error": {
-                    "type": err.get("type", "api_error"),
-                    "message": err.get("message", ""),
-                },
-            }).encode()
-        return json.dumps(data).encode()
-    if convert_stats.need_convert():
-        try:
-            data = convert_response(
-                convert_stats.target, convert_stats.source, data,
-                capabilities=convert_stats.capabilities,
-            )
-        except Exception as exc:
-            raise ConversionFailed(f"response conversion from {convert_stats.target} failed: {exc}") from exc
-    if on_response:
+    try:
+        data = convert_stats.session.response(data)
+    except Exception as exc:
+        raise ConversionFailed(f"response conversion from {convert_stats.target} failed: {exc}") from exc
+    if on_response and not data.get("error"):
         on_response(data)
     return json.dumps(data).encode()
 
@@ -190,9 +156,4 @@ def convert_sse_chunks(
     on_event: Callable[[dict], None] | None = None,
 ) -> AsyncIterator[bytes]:
     """Use just one SSE reader. Unmodified streams pass through byte for byte."""
-    if convert_stats.need_convert():
-        return astream(convert_stats.target, convert_stats.source, chunks,
-                       capabilities=convert_stats.capabilities, on_event=on_event)
-    if on_event:
-        return map_sse(chunks, on_event)
-    return chunks
+    return convert_stats.session.astream(chunks, on_event=on_event)

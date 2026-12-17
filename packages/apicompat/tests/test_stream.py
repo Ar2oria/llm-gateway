@@ -11,8 +11,8 @@ from apicompat import (
     StreamCodec,
     astream,
     convert_stream,
-    encode_stream_terminator,
 )
+from apicompat.stream import encode_stream_terminator
 
 # A minimal OpenAI Responses stream: created → text delta → completed.
 RESPONSES_STREAM = [

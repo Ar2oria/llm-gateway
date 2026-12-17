@@ -1,6 +1,7 @@
 import pytest
 
-from apicompat import ToolMap, fill_thinking_budget
+from apicompat.tools import ToolMap
+from apicompat.thinking import fill_thinking_budget
 
 
 @pytest.mark.parametrize("limit,expected", [(1024, None), (2048, 2047), (32000, 4096)])
@@ -42,3 +43,15 @@ def test_non_budget_modes_stay_unchanged(mode):
     body = {"thinking": {"type": mode}, "max_tokens": 32000}
     fill_thinking_budget(body)
     assert body["thinking"] == {"type": mode}
+
+
+def test_gateway_conversion_boundary():
+    import apicompat
+    assert not any(name.startswith("IR") for name in apicompat.__all__)
+    for name in ("ToolMap", "fill_thinking_budget", "map_sse", "encode_stream_terminator"):
+        assert not hasattr(apicompat, name)
+    caps = apicompat.ModelCapabilities(fill_native_budget=True)
+    session = apicompat.Conversion("anthropic_messages", "anthropic_messages", capabilities=caps)
+    body = {"thinking": {"type": "enabled"}, "max_tokens": 32000, "unknown": True}
+    assert session.request(body)["thinking"]["budget_tokens"] == 4096
+    assert body["unknown"]

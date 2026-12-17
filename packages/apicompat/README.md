@@ -37,6 +37,10 @@ assert body["output_config"] == {"effort": "max"}
 | `thinking_mode` | `adaptive` enables adaptive thinking. Manual mode (`enabled`) budgets efforts above low. By default the SDK uses manual mode. |
 | `none_mode` | Map explicit `none` to `disabled`, `between_tools` or `adaptive`. The last two use low effort. Omit to forward the effort. |
 | `thinking_budget` | Override manual token budgets by effort. The SDK leaves space for a reply and omits thinking below the 1024-token minimum. |
+| `default_max_tokens` | Fallback total limit for converted Messages requests without an explicit limit (8192). |
+| `reply_reserve` | Reserve this many tokens for text or tools when computing a manual budget, capped at half the total (default 1). |
+| `fill_native_budget` | With `Conversion`, fill a missing manual budget on native Messages requests. |
+| `flatten_tools` | With `Conversion`, flatten Responses namespaces and restore them on the way back for Responses and Messages upstreams. |
 | `effort_map`, `supports_effort` | Remap generated effort values or suppress the field entirely. |
 | `supports_sampling` | Set to false to omit temperature and top_p during conversion. |
 | `require_signed_thinking` | Drop unsigned reasoning summaries when constructing Messages requests. |
@@ -127,54 +131,37 @@ implementation (`StreamCodec`), so their output is byte-identical.
 | `convert_stream(source, target, chunks, *, chunk_size=64, capabilities=..., on_event=None)` | SSE stream, `Iterable[bytes]` → `Iterator[bytes]` |
 | `astream(source, target, chunks, *, chunk_size=64, capabilities=..., on_event=None)` | SSE stream, `AsyncIterable[bytes]` → `AsyncIterator[bytes]` |
 | `StreamCodec(source, target, *, chunk_size=64, capabilities=..., on_event=None)` | Manual control: `.feed(chunk)` / `.finalize()` |
-| `encode_stream_terminator(protocol)` | Just the stream's closing event |
+| `Conversion(client, upstream, *, capabilities=...)` | One request and its reply, including same-protocol adaptations |
 
 Protocol names are `"openai_chat"`, `"openai_responses"` and
 `"anthropic_messages"`. The `Protocol` enum is accepted anywhere a name is.
 
-### Optional tool names and thinking budgets
+### Request-scoped conversion
 
-If the upstream requires globally unique tool names, use a fresh `ToolMap`
-per request. The helpers modify dictionaries in place.
+Create a fresh `Conversion` for every upstream request. It owns tool aliases,
+native thinking budgets and stream termination. Its `request` method can edit
+the supplied dictionary in place. For a buffered reply, call
+`session.response(upstream_body)`. For a streaming reply, use the same session
+as follows.
 
 ~~~python
-from apicompat import ToolMap, convert_request, convert_stream
+from apicompat import Conversion, ModelCapabilities
 
-names = ToolMap()
-names.flatten(client_body)
-body = convert_request("openai_responses", "anthropic_messages", client_body, stream=True)
-
-# After sending body to the upstream, restore each client-facing event.
-chunks = convert_stream("anthropic_messages", "openai_responses", upstream_chunks,
-                        on_event=names.restore_event)
+session = Conversion("openai_responses", "anthropic_messages",
+                     capabilities=ModelCapabilities(flatten_tools=True))
+body = session.request(client_body)
+# Send body upstream, then forward the response stream.
+try:
+    async for chunk in session.astream(upstream_chunks):
+        yield chunk
+except UpstreamDropped:
+    yield session.interrupted()
 ~~~
 
-For a buffered response, call `names.restore_response(client_response)` after
-conversion. For async streams, use `astream` with the same callback. When
-both ends speak Responses, `map_sse(upstream_chunks, names.restore_event)`
-edits JSON data lines in an async stream without converting protocols.
-
-### When to use `StreamCodec`
-
-`convert_stream` covers the common case. Reach for `StreamCodec` when the
-caller controls the stream's lifecycle — for example, writing a terminator
-after an upstream connection drops:
-
-```python
-from apicompat import StreamCodec, encode_stream_terminator
-
-codec = StreamCodec("openai_responses", "anthropic_messages")
-try:
-    async for chunk in upstream:
-        for out in codec.feed(chunk):
-            yield out
-    for out in codec.finalize():
-        yield out
-except UpstreamDropped:
-    yield encode_stream_terminator("anthropic_messages")
-```
-
-`finalize()` is idempotent and safe to call after an early exit.
+For converted Responses replies, the session reports an empty completion as
+`failed` and preserves `incomplete` for token limits. An interrupted converted
+Responses stream ends with `response.failed`. Native streams pass through
+unchanged unless tool aliases or an `on_event` callback require edits.
 
 ### Response model name
 

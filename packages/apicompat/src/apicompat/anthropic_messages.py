@@ -506,6 +506,12 @@ class AnthropicMessagesDecoder:
                         content_block=IRTextBlock(),
                     )
                 )
+                # Some relays send the first (or only) text in the start event.
+                if block.get("text"):
+                    ir_events.append(IRStreamEvent(
+                        type=StreamEventType.CONTENT_BLOCK_DELTA, index=index,
+                        delta_type="text", delta_text=block["text"],
+                    ))
             elif block_type == "tool_use":
                 ir_events.append(
                     IRStreamEvent(
@@ -681,14 +687,14 @@ class AnthropicMessagesEncoder:
 
         # Anthropic requires max_tokens; default like sub2api rather than
         # failing the whole conversion.
-        max_tokens = ir.generation_config.max_tokens or 16384
+        caps = options.get("capabilities", DEFAULT_CAPABILITIES)
+        max_tokens = ir.generation_config.max_tokens or caps.default_max_tokens
 
         # SYSTEM-role IR messages (Responses developer items, Chat system
         # messages) fold into the top-level system prompt — sub2api extracts
         # every system/developer item into systemParts regardless of
         # position. The source protocol's own system field comes first.
         messages, system_texts = self._extract_system_messages(ir.messages)
-        caps = options.get("capabilities", DEFAULT_CAPABILITIES)
         if caps.require_signed_thinking:
             # A plaintext reasoning summary cannot stand in for a signed Claude block.
             for message in messages:

@@ -14,7 +14,6 @@ import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
 
-from apicompat import fill_thinking_budget
 from gateway.admin import register_admin_routes
 from gateway.compat import ResponseAdapter, for_model
 from gateway.config import (
@@ -28,7 +27,6 @@ from gateway.convert import (
     protocol_convert,
     convert_response_body,
     convert_sse_chunks,
-    encode_stream_terminator,
     get_convert_stats,
     require_supported,
     ConvertStats,
@@ -253,11 +251,11 @@ async def _rewrite_body(app: FastAPI,
                         endpoint: EndpointConfig,
                         data: dict,
                         convert_stats: ConvertStats):
-    """Apply model and prompt overrides and optionally fill native thinking budgets."""
+    """Apply model and prompt overrides."""
     if endpoint.upstream_model:
         data["model"] = endpoint.upstream_model
 
-    final_protocol = convert_stats.target or convert_stats.source
+    final_protocol = convert_stats.target
     if not _requests_structured_output(data, final_protocol):
         prompt_body = None
         if endpoint.prompt_template:
@@ -269,11 +267,6 @@ async def _rewrite_body(app: FastAPI,
         prompt_body = prompt_body if prompt_body is not None else endpoint.system_prompt
         if prompt_body:
             _rewrite_system_prompt(data, prompt_body, final_protocol)
-
-    caps = endpoint.capabilities
-    if (final_protocol == Protocol.ANTHROPIC_MESSAGES
-            and caps.fill_native_budget and not convert_stats.need_convert()):
-        fill_thinking_budget(data, caps)
 
 
 def _reasoning_effort(data: dict) -> str | None:
@@ -381,7 +374,7 @@ async def _sse_response(
 ) -> Response:
     """Only structured output waits for validation before sending headers."""
     output = compat.output if compat and upstream_resp.is_success else None
-    on_event = compat.on_event if compat and compat.needs_restore else None
+    on_event = compat.on_event if compat and compat.output else None
 
     async def _stream_upstream() -> AsyncIterator[bytes]:
         decomp = _decompressor(resp_headers.get("content-encoding", ""))
@@ -401,7 +394,7 @@ async def _sse_response(
             # A live stream has already sent its HTTP status.
             logger.warning("upstream stream interrupted model=%s", capture.endpoint.model)
             if convert_stats.need_convert():
-                yield encode_stream_terminator(convert_stats.source)
+                yield convert_stats.session.interrupted()
         finally:
             if scanner is not None:
                 scanner.feed(decomp[1]())
@@ -444,9 +437,9 @@ async def _buffered_response(
                        upstream_resp.status_code, capture.endpoint.model,
                        detail.get("type"), detail.get("param"))
     on_response = None
-    if compat and compat.needs_restore and upstream_resp.is_success:
+    if compat and compat.output and upstream_resp.is_success:
         on_response = compat.on_response
-    if convert_stats.need_convert() or on_response:
+    if convert_stats.session.needs_response or on_response:
         content = convert_response_body(content, convert_stats, on_response)
     return Response(
         content=content,
@@ -485,7 +478,7 @@ async def _forward(
     """Use the same decoding decision for headers, conversion and usage capture."""
     try:
         upstream = await client.send(request, stream=True)
-        decode = conversion.need_convert() or compat is not None
+        decode = conversion.session.needs_response or compat is not None
         headers = {k: v for k, v in upstream.headers.items() if k.lower() not in HOP_BY_HOP_HEADERS}
         if decode:
             headers.pop("content-encoding", None)
@@ -670,7 +663,7 @@ def build_app(
         origin_headers = {k.lower(): v for k, v in request.headers.items()}
         headers = _rewrite_headers(origin_headers, endpoint, store.config.api_key)
 
-        final_protocol = convert_stats.target or convert_stats.source
+        final_protocol = convert_stats.target
         compat = for_model(endpoint.capabilities, final_protocol)
         try:
             if compat:

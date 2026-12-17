@@ -189,7 +189,7 @@ class SseUsageScanner:
                 self._merge(extract_usage(message))
         elif data.get("type") == "message_delta":
             self._merge(extract_usage(data))
-        elif data.get("type") == "response.completed":
+        elif data.get("type") in ("response.completed", "response.incomplete", "response.failed"):
             # Responses API: usage is nested under response.usage
             response = data.get("response")
             if isinstance(response, dict):

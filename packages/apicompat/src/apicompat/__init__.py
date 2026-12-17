@@ -35,24 +35,9 @@ from .exceptions import (
     ConversionError,
     ValidationError,
 )
-from .ir import (
-    IRContentBlock,
-    IRMessage,
-    IRRequest,
-    IRResponse,
-    IRToolDeclaration,
-    IRUsage,
-)
 from .protocol import Protocol
-from .thinking import fill_thinking_budget
-from .tools import ToolMap
-from .stream import (
-    StreamCodec,
-    astream,
-    map_sse,
-    convert_stream,
-    encode_stream_terminator,
-)
+from .conversion import Conversion
+from .stream import StreamCodec, astream, convert_stream
 
 __version__ = "0.1.0"
 
@@ -64,19 +49,9 @@ __all__ = [
     "convert_stream",
     "astream",
     "StreamCodec",
-    "encode_stream_terminator",
-    "map_sse",
-    "ToolMap",
-    "fill_thinking_budget",
-    # Types
+    "Conversion",
     "ModelCapabilities",
     "Protocol",
-    "IRRequest",
-    "IRResponse",
-    "IRMessage",
-    "IRContentBlock",
-    "IRToolDeclaration",
-    "IRUsage",
     # Errors
     "ConversionError",
     "CapabilityNotSupportedError",

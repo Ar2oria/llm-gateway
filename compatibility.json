@@ -8,6 +8,14 @@
   },
   "rules": [
     {
+      "match": {"model": "*deepseek*"},
+      "capabilities": {"default_max_tokens": 32000, "reply_reserve": 8192}
+    },
+    {
+      "match": {"model": ["gemini-4-neon", "*/gemini-4-neon"]},
+      "capabilities": {"default_max_tokens": 32000, "reply_reserve": 8192}
+    },
+    {
       "match": {"model": ["gpt-[5-9]*", "gpt-[1-9][0-9]*"]},
       "capabilities": {"supports_sampling": false}
     },

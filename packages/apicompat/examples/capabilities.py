@@ -1,9 +1,9 @@
 """Run with Python 3.11+ after installing apicompat. No network required."""
-from apicompat import ModelCapabilities, ToolMap, convert_request, convert_response
+from apicompat import Conversion, ModelCapabilities
 
-# Reuse this description for a model. Create a new ToolMap for every request.
-model = ModelCapabilities(thinking_mode="adaptive", effort_map={"xhigh": "max"})
-names = ToolMap()
+# Reuse this description for a model. Create a new Conversion for every request.
+model = ModelCapabilities(thinking_mode="adaptive", effort_map={"xhigh": "max"}, flatten_tools=True)
+session = Conversion("openai_responses", "anthropic_messages", capabilities=model)
 request = {
     "model": "my-model",
     "input": "Check the weather",
@@ -14,8 +14,7 @@ request = {
         "tools": [{"type": "function", "name": "check", "parameters": {"type": "object"}}],
     }],
 }
-names.flatten(request)
-body = convert_request("openai_responses", "anthropic_messages", request, capabilities=model)
+body = session.request(request)
 assert body["thinking"] == {"type": "adaptive"}
 assert body["output_config"]["effort"] == "max"
 print("Upstream request:", body)
@@ -29,8 +28,7 @@ reply = {
     "content": [{"type": "tool_use", "id": "toolu_1", "name": body["tools"][0]["name"], "input": {}}],
     "stop_reason": "tool_use",
 }
-result = convert_response("anthropic_messages", "openai_responses", reply, capabilities=model)
-names.restore_response(result)
+result = session.response(reply)
 call = result["output"][0]
 assert (call["namespace"], call["name"]) == ("weather", "check")
 print("Client tool call:", call)
