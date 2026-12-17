@@ -291,24 +291,6 @@ def test_add_model_invalid_pricing_rejected(tmp_path):
         store.add_model("https://a.com", "bad", pricing={"input": -1})
 
 
-def test_update_extra_body_writes_and_clears(tmp_path):
-    p = tmp_path / "config.json"
-    p.write_text(json.dumps({
-        "server": {"api_key": "k"},
-        "endpoints": [{"base_url": "https://a.com", "models": [{"name": "m1"}]}],
-    }))
-    store = ConfigStore(load_config(p), p)
-    assert store.config.extra_body is None
-    store.update_extra_body({"openai_responses": {"store": False}})
-    assert store.config.extra_body == {"openai_responses": {"store": False}}
-    data = json.loads(p.read_text())
-    assert data["server"]["extra_body"] == {"openai_responses": {"store": False}}
-    store.update_extra_body(None)
-    assert store.config.extra_body is None
-    data = json.loads(p.read_text())
-    assert "extra_body" not in data["server"]
-
-
 def test_set_models_news_writes_and_clears(tmp_path):
     store, p = make_store(tmp_path)
     store.set_models_news("https://a.com", ["v2-new", "v3-new"])

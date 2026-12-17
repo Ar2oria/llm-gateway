@@ -10,7 +10,7 @@ import httpx
 from fastapi import FastAPI, Response
 from fastapi.responses import FileResponse
 
-from gateway.config import PROTOCOL_VALUES, ConfigError
+from gateway.config import ConfigError
 from gateway.fetch import FETCH_MODELS_TIMEOUT, FetchError, fetch_models
 from gateway.prompt_templates import DEFAULT_PROMPTS_DIR, HookError, PromptTemplateStore
 from gateway.store import ConfigStore, NO_PATH_MESSAGE, NotFoundError, StoreError, _UNSET
@@ -322,30 +322,6 @@ def register_admin_routes(app: FastAPI, store: ConfigStore,
         except StoreError as exc:
             return _error(503, str(exc))
         return _json_response({"name": name, "prompt_template": None})
-
-    @app.api_route("/admin/api/extra-body", methods=["GET"])
-    async def get_extra_body() -> Response:
-        return _json_response({"extra_body": store.config.extra_body})
-
-    @app.api_route("/admin/api/extra-body", methods=["PUT"])
-    async def set_extra_body(payload: dict) -> Response:
-        guard = _write_guard(store)
-        if guard is not None:
-            return guard
-        extra_body = payload.get("extra_body")
-        if extra_body is not None and not isinstance(extra_body, dict):
-            return _error(400, "extra_body must be an object")
-        if extra_body is not None:
-            for key, value in extra_body.items():
-                if key not in PROTOCOL_VALUES:
-                    return _error(400, f"unknown extra_body protocol: {key}")
-                if not isinstance(value, dict):
-                    return _error(400, f"server.extra_body.{key} must be an object")
-        try:
-            store.update_extra_body(extra_body)
-        except StoreError as exc:
-            return _error(503, str(exc))
-        return _json_response({"extra_body": store.config.extra_body})
 
     @app.api_route("/admin/api/upstream-models", methods=["GET"])
     async def fetch_upstream_models(base_url: str | None = None) -> Response:

@@ -108,7 +108,7 @@ def protocol_convert(
     convert_stats: ConvertStats,
     data: dict,
 ) -> dict:
-    """Convert protocols only. The caller applies model and extra_body overrides."""
+    """Convert protocols only. The caller applies model and prompt overrides."""
     if not convert_stats.need_convert():
         return data
 
@@ -119,7 +119,6 @@ def protocol_convert(
     try:
         converted = convert_request(
             source, target, data, stream=stream, capabilities=convert_stats.capabilities,
-            options={"defer_thinking_budget": True},
         )
     except Exception as exc:
         raise ConversionFailed(f"request conversion to {target} failed: {exc}") from exc

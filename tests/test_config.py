@@ -433,38 +433,6 @@ def test_pricing_nan_and_infinity_rejected():
             validate_config(raw)
 
 
-def test_config_server_extra_body_roundtrip(tmp_path):
-    p = tmp_path / "config.json"
-    p.write_text(json.dumps({
-        "server": {"api_key": "k", "extra_body": {"openai_responses": {"store": False, "include": ["a"]}}},
-        "endpoints": [{"base_url": "https://a.com", "models": [{"name": "m1"}]}],
-    }))
-    config = load_config(p)
-    assert config.extra_body == {"openai_responses": {"store": False, "include": ["a"]}}
-    d = config_to_dict(config)
-    assert d["server"]["extra_body"] == {"openai_responses": {"store": False, "include": ["a"]}}
-
-
-def test_config_server_extra_body_must_be_object(tmp_path):
-    p = tmp_path / "config.json"
-    p.write_text(json.dumps({
-        "server": {"api_key": "k", "extra_body": [1, 2]},
-        "endpoints": [],
-    }))
-    with pytest.raises(ConfigError, match="extra_body"):
-        load_config(p)
-
-
-def test_config_server_extra_body_unknown_protocol_key(tmp_path):
-    p = tmp_path / "config.json"
-    p.write_text(json.dumps({
-        "server": {"api_key": "k", "extra_body": {"gopher": {"a": 1}}},
-        "endpoints": [],
-    }))
-    with pytest.raises(ConfigError, match="extra_body"):
-        load_config(p)
-
-
 def test_models_news_valid():
     raw = {
         "server": {"api_key": "k"},

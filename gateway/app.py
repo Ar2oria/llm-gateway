@@ -252,23 +252,8 @@ def _rewrite_system_prompt(data, effective_prompt, final_protocol):
 async def _rewrite_body(app: FastAPI,
                         endpoint: EndpointConfig,
                         data: dict,
-                        convert_stats: ConvertStats,
-                        extra_body: dict):
-    """Rewrite the request body per model config, in place.
-
-    `upstream_model` replaces the `model` field; the `system_prompt` argument
-    targets the format's system field — Anthropic top-level `system`,
-    Responses top-level `instructions`, OpenAI the first `role: system`
-    message (prepended if absent). `extra_body` (per-protocol) overrides
-    fields after conversion, with a `null` value deleting the field (see the
-    merge loop below).
-
-    The `system_prompt` argument is the request-time override (the injected
-    prompt template's body). ``None`` falls back to ``endpoint.system_prompt``;
-    an empty string counts as "no prompt": nothing is written, so neither the
-    client's own system field nor ``endpoint.system_prompt`` is replaced.
-    """
-
+                        convert_stats: ConvertStats):
+    """Apply model and prompt overrides and optionally fill native thinking budgets."""
     if endpoint.upstream_model:
         data["model"] = endpoint.upstream_model
 
@@ -285,18 +270,10 @@ async def _rewrite_body(app: FastAPI,
         if prompt_body:
             _rewrite_system_prompt(data, prompt_body, final_protocol)
 
-    converted = convert_stats.need_convert()
-    extra = (extra_body or {}).get(final_protocol.value, {}) if converted else {}
-    for key, value in extra.items():
-        if value is None:
-            data.pop(key, None)
-        else:
-            data[key] = value
-
-    # max_tokens may have changed above. Explicit output_config always wins.
     caps = endpoint.capabilities
-    if final_protocol == Protocol.ANTHROPIC_MESSAGES and (converted or caps.fill_native_budget):
-        fill_thinking_budget(data, caps, generated_effort=converted and "output_config" not in extra)
+    if (final_protocol == Protocol.ANTHROPIC_MESSAGES
+            and caps.fill_native_budget and not convert_stats.need_convert()):
+        fill_thinking_budget(data, caps)
 
 
 def _reasoning_effort(data: dict) -> str | None:
@@ -699,7 +676,7 @@ def build_app(
             if compat:
                 compat.prepare(data, convert_stats.source)
             body = protocol_convert(convert_stats, data)
-            await _rewrite_body(app, endpoint, body, convert_stats, store.config.extra_body)
+            await _rewrite_body(app, endpoint, body, convert_stats)
             if compat:
                 compat.finalize(body, final_protocol)
         except (ConversionFailed, ValueError) as exc:

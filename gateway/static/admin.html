@@ -143,7 +143,6 @@
   <span class="sub" id="subtitle">修改即时生效 · 变更自动写回配置文件</span>
   <button id="refresh-btn">刷新</button>
   <button id="add-endpoint-btn" class="primary">+ 添加接入点</button>
-  <button id="extra-body-btn">附加请求字段</button>
   <button id="reload-compatibility">重载兼容规则</button>
 </header>
 
@@ -932,86 +931,6 @@ async function openInjectPromptModal(baseUrl, model) {
     }
   });
   return closed;
-}
-
-// —— 全局附加请求字段（server.extra_body，按协议分 tab，转换时合并进对应协议的上游请求）——
-const EXTRA_BODY_TABS = [
-  { key: "openai_responses", label: "Responses 协议" },
-  { key: "openai_chat", label: "OpenAI Chat 协议" },
-  { key: "anthropic_messages", label: "Anthropic 协议" },
-];
-
-async function openExtraBodyModal() {
-  let current = {};
-  try {
-    const resp = await api("GET", "/admin/api/extra-body");
-    current = resp.extra_body || {};
-  } catch (err) {
-    toast(err.message, "error");
-    return;
-  }
-  const tabBtns = EXTRA_BODY_TABS.map((t, i) =>
-    '<button class="tab' + (i === 0 ? " active" : "") + '" data-tab="' + t.key + '">' + t.label + '</button>'
-  ).join("");
-  const panels = EXTRA_BODY_TABS.map((t, i) => {
-    const text = current[t.key] && Object.keys(current[t.key]).length ? JSON.stringify(current[t.key]) : "";
-    return '<div class="eb-panel" data-panel="' + t.key + '"' + (i === 0 ? "" : ' style="display:none"') + '>' +
-      '<textarea id="eb-body-' + t.key + '" style="min-height:120px;font-family:ui-monospace,Menlo,monospace;" ' +
-        'placeholder=\'{"store": false, "include": ["reasoning.encrypted_content"]}\'>' +
-        escapeHtml(text) + '</textarea>' +
-      '</div>';
-  }).join("");
-  showModal(
-    '<h2>附加请求字段（全局）</h2>' +
-    '<p style="font-size:12px;color:var(--muted);line-height:1.5;margin:0 0 8px;">' +
-    '按协议分别配置合并进转换后上游请求的额外字段（如 Responses 的 store / include / text）。留空表示该协议不附加。</p>' +
-    '<div class="tabs" style="margin-bottom:8px;">' + tabBtns + '</div>' +
-    panels +
-    '<div class="modal-actions">' +
-    '  <button id="modal-cancel">取消</button>' +
-    '  <button id="modal-save" class="primary">保存</button>' +
-    '</div>'
-  );
-  // tab 切换
-  document.querySelectorAll(".modal .tab").forEach(btn => {
-    btn.addEventListener("click", () => {
-      document.querySelectorAll(".modal .tab").forEach(b => b.classList.remove("active"));
-      btn.classList.add("active");
-      const key = btn.dataset.tab;
-      document.querySelectorAll(".modal .eb-panel").forEach(p => {
-        p.style.display = p.dataset.panel === key ? "" : "none";
-      });
-    });
-  });
-  document.getElementById("modal-cancel").addEventListener("click", closeModal);
-  document.getElementById("modal-save").addEventListener("click", async () => {
-    const extraBody = {};
-    let any = false;
-    for (const t of EXTRA_BODY_TABS) {
-      const raw = document.getElementById("eb-body-" + t.key).value.trim();
-      if (raw === "") continue;
-      let parsed;
-      try {
-        parsed = JSON.parse(raw);
-      } catch (e) {
-        toast(t.label + " 的附加字段不是合法 JSON", "error");
-        return;
-      }
-      if (typeof parsed !== "object" || Array.isArray(parsed)) {
-        toast(t.label + " 的附加字段必须是 JSON 对象", "error");
-        return;
-      }
-      extraBody[t.key] = parsed;
-      any = true;
-    }
-    try {
-      await api("PUT", "/admin/api/extra-body", { extra_body: any ? extraBody : null });
-      toast("已保存", "success");
-      closeModal();
-    } catch (err) {
-      toast(err.message, "error");
-    }
-  });
 }
 
 // —— 获取模型 ——
@@ -2492,7 +2411,6 @@ function renderRequestsFilters() {
 }
 
 document.getElementById("add-endpoint-btn").addEventListener("click", () => openEndpointModal(null));
-document.getElementById("extra-body-btn").addEventListener("click", () => openExtraBodyModal());
 document.getElementById("reload-compatibility").addEventListener("click", async () => {
   try {
     profiles = await api("POST", "/admin/api/compatibility/reload");

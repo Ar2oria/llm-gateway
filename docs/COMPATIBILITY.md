@@ -49,7 +49,7 @@ curl -X POST http://127.0.0.1:8088/admin/api/compatibility/reload
 客户端有两个名为 `js` 的工具，分别在 `browser` 和 `notebook` 组里。
 
 1. 开启 `flatten_tools` 后，[ToolMap](../packages/apicompat/src/apicompat/tools.py) 在协议转换前把两个工具改成不同的名字，同时更新工具选择和历史调用。映射表只属于本次请求。
-2. SDK 根据能力参数转换请求。网关应用提示词和 `extra_body` 后，再按最终的 `max_tokens` 补手动预算。原生 Messages 请求只有开启 `fill_native_budget` 才会补缺失预算。
+2. SDK 根据能力参数转换请求，在生成 Messages 请求时按 `max_tokens` 补手动预算。网关随后应用提示词。原生 Messages 请求只有开启 `fill_native_budget` 才会补缺失预算。
 3. 上游选择浏览器工具。网关还原 `namespace=browser` 和 `name=js`。跨协议流直接修改编码前的事件，同协议流只在需要处理时读取数据行。
 4. 客户端回传工具结果时应带上上一轮的 `reasoning.encrypted_content`，其中保留了签名和隐藏思考块。只有摘要时无法恢复签名。
 

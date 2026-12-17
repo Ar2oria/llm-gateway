@@ -1691,9 +1691,7 @@ def test_anthropic_to_openai_chat_request_converted_and_response_converted():
 
 
 def test_usage_record_captures_protocol_flow_and_final_reasoning_effort(tmp_path):
-    """Usage details must describe the request actually sent upstream:
-    client protocol -> pinned protocol, plus the final effort after extra_body
-    overrides (not merely the client-supplied value)."""
+    """Usage details must describe the protocol flow and reasoning effort sent upstream."""
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         assert body["reasoning_effort"] == "high"
@@ -1714,7 +1712,6 @@ def test_usage_record_captures_protocol_flow_and_final_reasoning_effort(tmp_path
 
     config = GatewayConfig(
         host="127.0.0.1", port=8080, api_key="local-secret",
-        extra_body={"openai_chat": {"reasoning_effort": "high"}},
         endpoints=[EndpointConfig(
             model="anth-to-oa",
             base_url="https://upstream.example",
@@ -1732,7 +1729,7 @@ def test_usage_record_captures_protocol_flow_and_final_reasoning_effort(tmp_path
         "model": "anth-to-oa",
         "messages": [{"role": "user", "content": "hi"}],
         "max_tokens": 50,
-        "output_config": {"effort": "low"},
+        "output_config": {"effort": "high"},
     })
     assert resp.status_code == 200
 

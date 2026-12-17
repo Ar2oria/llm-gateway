@@ -681,41 +681,6 @@ def test_model_protocol_invalid_value_400(tmp_path):
     assert "protocol" in resp.json()["error"]["message"]
 
 
-def test_global_extra_body_roundtrip_and_clear(tmp_path):
-    client, p = make_app(tmp_path)
-    # initially empty
-    resp = client.get("/admin/api/extra-body")
-    assert resp.status_code == 200
-    assert resp.json() == {"extra_body": None}
-    # set
-    resp = client.put("/admin/api/extra-body", json={"extra_body": {"openai_responses": {"store": False}}})
-    assert resp.status_code == 200
-    assert resp.json()["extra_body"] == {"openai_responses": {"store": False}}
-    # persists to config file
-    data = json.loads(p.read_text())
-    assert data["server"]["extra_body"] == {"openai_responses": {"store": False}}
-    # update
-    resp = client.put("/admin/api/extra-body", json={"extra_body": {"anthropic_messages": {"include": ["a"]}}})
-    assert resp.status_code == 200
-    assert resp.json()["extra_body"] == {"anthropic_messages": {"include": ["a"]}}
-    # clear with null
-    resp = client.put("/admin/api/extra-body", json={"extra_body": None})
-    assert resp.status_code == 200
-    assert resp.json()["extra_body"] is None
-    data = json.loads(p.read_text())
-    assert "extra_body" not in data["server"]
-
-
-def test_global_extra_body_invalid_400(tmp_path):
-    client, p = make_app(tmp_path)
-    resp = client.put("/admin/api/extra-body", json={"extra_body": [1, 2]})
-    assert resp.status_code == 400
-    assert "extra_body" in resp.json()["error"]["message"]
-    resp = client.put("/admin/api/extra-body", json={"extra_body": {"gopher": {"a": 1}}})
-    assert resp.status_code == 400
-    assert "extra_body" in resp.json()["error"]["message"]
-
-
 def test_list_endpoints_includes_models_news(tmp_path):
     client, _ = make_app(tmp_path)
     body = client.get("/admin/api/endpoints").json()

@@ -25,7 +25,7 @@ class ResponseAdapter:
             text["format"] = {"type": "json_schema", "schema": {"type": "object"}}
 
     def finalize(self, body: dict, upstream: Protocol) -> None:
-        """Adapt the final upstream fields after prompt templates and extra_body."""
+        """Adapt the final upstream fields after prompt templates."""
         if self.caps.structured_output != "prompt":
             return
         if upstream == Protocol.ANTHROPIC_MESSAGES:

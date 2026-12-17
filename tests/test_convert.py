@@ -94,8 +94,7 @@ def test_anthropic_system_role_message_to_responses_uses_input_text():
 
 def test_anthropic_top_k_dropped_in_openai_chat_conversion():
     """Anthropic top_k has no Chat Completions equivalent and is dropped
-    (sub2api ChatCompletionsRequest carries no top_k). Endpoints that want
-    it can add it back via server.extra_body."""
+    (sub2api ChatCompletionsRequest carries no top_k)."""
     stats = get_convert_stats("/v1/messages", "openai_chat")
     out = protocol_convert(stats, {
         "model": "m", "max_tokens": 100, "top_k": 40,

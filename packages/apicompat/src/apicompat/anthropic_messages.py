@@ -731,8 +731,7 @@ class AnthropicMessagesEncoder:
 
         if ir.thinking and ir.thinking.effort:
             encode_thinking(payload, ir.thinking.effort, caps)
-            if not options.get("defer_thinking_budget"):
-                fill_thinking_budget(payload, caps, generated_effort=True)
+            fill_thinking_budget(payload, caps, generated_effort=True)
 
         # Structured output: Chat's response_format / Responses' text.format
         # become Anthropic's top-level ``output_format``. Emit after the

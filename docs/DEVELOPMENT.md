@@ -66,7 +66,6 @@ copy it to `config.local.json` (git-ignored) and edit.
 | `api_key` | **required** | Sentinel, not authentication. Clients that must send *some* key use this value; the gateway replaces it with the endpoint's configured key. The gateway never validates it. |
 | `host` / `port` | `127.0.0.1:8080` | Bind address. Keep it on loopback — the admin API is unauthenticated. |
 | `debug_log` | `false` | Log every request in full, **including real upstream keys**. Trusted contexts only. `--debug-log` overrides. |
-| `extra_body` | — | Per-protocol overrides merged into *converted* requests. See below. |
 
 ### `endpoints[]`
 
@@ -90,27 +89,6 @@ One entry per upstream base URL; `base_url` must be unique.
 | `protocol` | Optional pin: `openai_chat` \| `openai_responses` \| `anthropic_messages`. Setting a value that differs from the client's format triggers conversion. |
 | `compatibility` | Optional profile from `compatibility.json`. Omit or set to `null` for automatic rules only. See the [compatibility walkthrough](COMPATIBILITY.md). |
 | `pricing` | Optional, $ per 1M tokens: `input`, `cache_read`, `cache_write`, `output`. Missing `cache_write`/`cache_read`/`output` derive from `input` (×1.25 / ×0.1 / ×5). No pricing → cost 0. |
-
-### `server.extra_body`
-
-Merged into converted upstream requests **after** conversion. Values win over
-converted defaults; `null` **deletes** the field — some upstreams reject the
-parameter name itself, even when null.
-
-```json
-{
-  "server": {
-    "api_key": "apikey",
-    "extra_body": {
-      "openai_responses": { "store": false, "include": ["reasoning.encrypted_content"] },
-      "openai_chat": { "stop": null }
-    }
-  }
-}
-```
-
-Keys must be one of the three protocol names. There is no per-model
-`extra_body`.
 
 ---
 
@@ -182,7 +160,6 @@ keys). Keep the gateway on `127.0.0.1`; use an SSH tunnel for remote access.
 | `GET` | `/admin/api/upstream-models?base_url=` | Fetch the upstream's model list |
 | `POST` | `/admin/api/endpoints/models-news` | Clear the「模型上新」badge |
 | `GET` | `/admin/api/scan-models` | Run one watcher scan now |
-| `GET`/`PUT` | `/admin/api/extra-body` | Read / write `server.extra_body` |
 | `GET` | `/admin/api/server` | Host/port/sentinel (feeds the copy-curl button) |
 
 Identifiers travel as query parameters (URL-encoded) because model names may
@@ -212,7 +189,6 @@ hot-reloaded — no restart. In read-only mode (no config path) writes return 50
 - **获取模型** — fetch the upstream's model list, add with one click. Endpoints
   that gained models show a red「模型上新」badge, cleared when the dialog opens.
 - **统计** — token/cost charts, TPS, per-request detail.
-- **extra_body** — edit the global per-protocol overrides.
 
 ### Model watcher
 
@@ -235,7 +211,7 @@ Recording is format-agnostic: all three protocols are handled, including
 streaming (Responses usage arrives in the final `response.completed` event, and
 its `input_tokens_details.cached_tokens` is split into cache-read).
 Each request row also records `client_protocol` → `upstream_protocol` and the
-final reasoning effort present after conversion and `extra_body` overrides
+final reasoning effort present after conversion
 (`reasoning_effort`, `reasoning.effort`, `output_config.effort`, or Anthropic
 `thinking` budget/disabled/adaptive). Historical rows without this metadata
 return `null` and render as `—`.
@@ -267,7 +243,8 @@ then return 503.
 | Missing `model` (or a body-less request with no prior model) | 400 |
 | Model not configured | 404 |
 | Request cannot be converted | 400 |
-| Upstream unreachable | 502 |
+| Upstream unreachable or disconnected before response headers are sent | 502 |
+| Upstream read timeout before response headers are sent | 504 |
 | Upstream response cannot be converted | 502 |
 | Upstream error | passed through unchanged |
 | Admin validation error | 400 / 422 |
@@ -352,7 +329,7 @@ Client ─▶ app.py:proxy_request ─▶ ModelRouter.route() ─▶ header pipe
 | `store.py` | `ConfigStore` — immutable `_Snapshot(config, router, raw)` + `threading.Lock`. Every mutation: validate → atomic write → swap. Seeds `raw` from the file so empty-model endpoints survive a write-back. |
 | `app.py` | `build_app(...)`. `GET /v1/models` before the catch-all `/{full_path:path}`. `proxy_request` reads `store.router` / `store.config` per request. Lazily caches one httpx client per endpoint `socks5_proxy` and shares the selector with fetch-models/watcher. Helpers: `_build_upstream_headers`, `_rewrite_body`, `_reasoning_effort`, `_sse_response`, `_buffered_response`, `_decompressor`, `_UsageCapture`. httpx timeout: connect 60 s / read 300 s / write 60 s / pool 60 s. |
 | `convert.py` | Decides *when* to convert: `get_convert_stats`, `convert_request_body`, `convert_response_body`, `convert_sse_chunks` (delegates to `apicompat.astream`). |
-| `admin.py` | Admin page + CRUD API, fetch-models, model-news, scan, extra-body. |
+| `admin.py` | Admin page + CRUD API, fetch-models, model-news, scan. |
 | `watcher.py` | `ModelWatcher` asyncio task started in the app lifespan. |
 | `fetch.py` | Shared `fetch_models(base_url, custom_headers, client)`. |
 | `stats/` | `capture.py` (scan-only usage extraction), `db.py` (SQLite, `cost_usd IS NULL` queue), `worker.py` (cost freezing), `api.py` (stats + requests endpoints), `pricing.py`. |
@@ -362,20 +339,19 @@ Client ─▶ app.py:proxy_request ─▶ ModelRouter.route() ─▶ header pipe
 
 ### Request flow (`app.py:proxy_request`)
 
-1. **Body** — only `POST`/`PUT` read the body; others reuse the process-global
-   `working_model` (400 if none yet).
-2. **Route** — `store.router.route(model)` (400 bad JSON/x missing model, 404
-   unknown).
+1. **Body** — inference requests require POST or PUT with a JSON object
+   containing a nonempty model name. Each request selects its own model.
+2. **Route** — missing model or malformed JSON returns 400. Unknown models return 404.
 3. **URL** — `endpoint.base_url` + client path (or the pinned protocol's path
    when converting) + query, verbatim.
 4. **Headers** — see [Auth header handling](#auth-header-handling).
 5. **Body rewrite** — `convert_request_body` (if converting) then
-   `_rewrite_body` (`upstream_model`, `system_prompt`, `extra_body` with
-   null-delete).
-6. **Forward** with the endpoint's direct or SOCKS5 httpx client (502 on
-   `HTTPError`). SSE is streamed with
-   `aclose()` in `finally`; otherwise buffered. Converting transforms the
-   response back.
+   `_rewrite_body` (`upstream_model`, `system_prompt`).
+6. **Forward** with the direct or SOCKS5 client. Decode compressed responses
+   before conversion and preserve the original bytes for plain passthrough.
+   Record usage with the final client status after conversion and validation.
+   If a live SSE stream breaks after headers are sent, log the interruption
+   and retain the HTTP status already sent.
 
 ### Gotchas
 
@@ -383,14 +359,10 @@ Client ─▶ app.py:proxy_request ─▶ ModelRouter.route() ─▶ header pipe
   in `endpoints[].custom_headers`.
 - **`accept-encoding` filtering is intentional** — `br`/`zstd` are stripped
   because conversion and capture cannot decode them.
-- **`extra_body` null-delete** strips fields some upstreams reject even as
-  `null`/`""`.
 - **Body rewrites re-serialize JSON** — field order and indentation are not
   preserved.
 - **Stats record the client-facing model name**, and cost is frozen at write
   time.
-- **`working_model` is process-global**, not per-client — concurrent body-less
-  requests can observe each other's last model.
 - **Debug logging logs real keys** — trusted contexts only.
 - **External edits to the config file while running are ignored** (the store
   holds an in-memory snapshot; use the admin UI or restart).

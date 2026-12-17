@@ -197,7 +197,7 @@ def test_reasoning_effort_extracts_final_upstream_shape(body, expected):
 
 # --- _rewrite_body ---
 
-def rewrite(data, endpoint, path="/v1/chat/completions", target=None, extra_body=None,
+def rewrite(data, endpoint, path="/v1/chat/completions", target=None,
             system_prompt=None, templates=None):
     """Run _rewrite_body and return the mutated body.
 
@@ -211,7 +211,7 @@ def rewrite(data, endpoint, path="/v1/chat/completions", target=None, extra_body
         templates = dict(templates or {})
         templates["test-template"] = system_prompt
     asyncio.run(_rewrite_body(_StubApp(templates), endpoint, data,
-                              get_convert_stats(path, target), extra_body))
+                              get_convert_stats(path, target)))
     return data
 
 
@@ -370,41 +370,6 @@ def test_rewrite_body_applies_upstream_model_and_system_prompt_together():
     assert out["system"] == anthropic_system_block("NEW")
 
 
-def test_rewrite_body_extra_body_null_deletes_field():
-    # extra_body applies to converted requests (anthropic -> chat): the
-    # converted body carries stop; a null value deletes it.
-    out = rewrite({"model": "m", "messages": [{"role": "user", "content": "hi"}], "stop": "XYZ"},
-                   make_endpoint(), path="/v1/messages",
-                   target="openai_chat", extra_body={"openai_chat": {"stop": None}})
-    assert "stop" not in out
-
-
-def test_rewrite_body_extra_body_merges_non_null_and_deletes():
-    out = rewrite({"model": "m", "messages": [], "stop": "XYZ", "max_tokens": 10},
-                   make_endpoint(), path="/v1/messages",
-                   target="openai_chat",
-                   extra_body={"openai_chat": {"stop": None, "max_tokens": 42}})
-    assert "stop" not in out
-    assert out["max_tokens"] == 42
-
-
-def test_rewrite_body_extra_body_skipped_on_passthrough():
-    # extra_body only merges into converted requests — on direct passthrough
-    # (client format matches the pinned protocol / no pin) the body is
-    # forwarded as-is.
-    out = rewrite({"model": "m", "messages": [], "stop": "XYZ"},
-                   make_endpoint(), extra_body={"openai_chat": {"stop": None}})
-    assert out["stop"] == "XYZ"
-
-
-def test_rewrite_body_extra_body_keyed_by_target_protocol():
-    # Converting chat -> anthropic: extra_body keyed by the pinned protocol
-    out = rewrite({"model": "m", "messages": [], "stop": "XYZ"},
-                   make_endpoint(), path="/v1/chat/completions",
-                   target="anthropic_messages", extra_body={"anthropic_messages": {"stop": None}})
-    assert "stop" not in out
-
-
 # --- _rewrite_body: injected template body (request-time override) ---
 
 def test_rewrite_body_uses_explicit_system_prompt_override():
@@ -520,13 +485,12 @@ def test_rewrite_body_text_format_does_not_bypass():
 
 
 def test_rewrite_body_still_applies_upstream_model_when_bypassing():
-    # Only the prompt is skipped; model rewriting and extra_body still run.
     out = rewrite(
         {"model": "m", "max_tokens": 100, "system": "judge",
          "messages": [{"role": "user", "content": "hi"}],
          "output_format": {"type": "json_schema", "schema": SCHEMA}},
         make_endpoint(upstream_model="real"),
-        path="/v1/messages", extra_body={"anthropic_messages": {"temperature": 0}},
+        path="/v1/messages",
         system_prompt="PERSONA",
     )
     assert out["model"] == "real"

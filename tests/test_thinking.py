@@ -11,7 +11,7 @@ from gateway.config import EndpointConfig, GatewayConfig
 A = "anthropic_messages"
 
 
-def gateway(model, sent, *, profile=None, extra=None, reply=None):
+def gateway(model, sent, *, profile=None, reply=None):
     def handle(request):
         sent.append(json.loads(request.content))
         if reply and len(sent) == 1:
@@ -21,7 +21,7 @@ def gateway(model, sent, *, profile=None, extra=None, reply=None):
 
     ep = EndpointConfig("my-alias", "https://example.org", upstream_model=model,
                         protocol=A, compatibility=profile)
-    cfg = GatewayConfig("localhost", 8080, "k", [ep], extra_body={A: extra or {}})
+    cfg = GatewayConfig("localhost", 8080, "k", [ep])
     return TestClient(build_app(cfg, client=httpx.AsyncClient(transport=httpx.MockTransport(handle))))
 
 
@@ -48,21 +48,20 @@ def test_upstream_model_controls_thinking(model, effort, mode, level, profile):
 
 def test_manual_budget_uses_final_max_tokens_without_profile():
     sent = []
-    with gateway("claude-sonnet-4-5", sent, extra={"max_tokens": 32000}) as c:
-        c.post("/v1/chat/completions", json={"model": "my-alias", "reasoning_effort": "high",
+    with gateway("claude-sonnet-4-5", sent) as c:
+        c.post("/v1/chat/completions", json={"model": "my-alias", "reasoning_effort": "high", "max_tokens": 32000,
                "messages": [{"role": "user", "content": "hi"}]})
     assert sent[0]["thinking"] == {"type": "enabled", "budget_tokens": 8192}
     assert "output_config" not in sent[0]
 
 
-def test_native_and_extra_body_keep_explicit_budgets():
+def test_native_request_keeps_explicit_budget():
     sent = []
     manual = {"type": "enabled", "budget_tokens": 2048}
-    with gateway("claude-sonnet-4-6", sent, extra={"thinking": manual}) as c:
-        c.post("/v1/responses", json={"model": "my-alias", "input": "hi", "reasoning": {"effort": "high"}})
+    with gateway("claude-sonnet-4-6", sent, profile="commandcode") as c:
         c.post("/v1/messages", json={"model": "my-alias", "thinking": manual, "max_tokens": 4096,
                "messages": [{"role": "user", "content": "hi"}]})
-    assert [b["thinking"] for b in sent] == [manual, manual]
+    assert sent[0]["thinking"] == manual
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -107,16 +106,6 @@ def test_signed_tool_turn_survives_alias(stream):
     assert sent[1]["messages"][1]["content"] == blocks
 
 
-def test_explicit_effort_survives_legacy_model_cleanup():
-    sent = []
-    config = {"effort": "medium"}
-    with gateway("claude-sonnet-4-5", sent, extra={"output_config": config}) as c:
-        c.post("/v1/responses", json={"model": "my-alias", "input": "hi",
-                                     "reasoning": {"effort": "high"}})
-    assert sent[0]["output_config"] == config == {"effort": "medium"}
-    assert sent[0]["thinking"]["budget_tokens"] == 4096
-
-
 def test_unsigned_summary_is_not_replayed_as_a_claude_signature():
     sent = []
     history = [
@@ -133,8 +122,8 @@ def test_unsigned_summary_is_not_replayed_as_a_claude_signature():
 
 def test_non_claude_messages_provider_with_no_profile():
     sent = []
-    with gateway("deepseek-v4.1-flash", sent, extra={"max_tokens": 32000}) as c:
+    with gateway("deepseek-v4.1-flash", sent) as c:
         c.post("/v1/responses", json={"model": "my-alias", "input": "hi",
-                                     "reasoning": {"effort": "max"}})
+                                     "max_output_tokens": 32000, "reasoning": {"effort": "max"}})
     assert sent[0]["thinking"] == {"type": "enabled", "budget_tokens": 16384}
     assert sent[0]["output_config"] == {"effort": "max"}

@@ -99,7 +99,6 @@ class GatewayConfig:
     api_key: str
     endpoints: list[EndpointConfig]
     debug_log: bool = False
-    extra_body: dict[str, dict[str, object]] | None = None  # per-protocol extra fields merged into converted upstream requests: {"anthropic_messages": {...}, "openai_chat": {...}, "openai_responses": {...}}
 
     profiles: tuple[str, ...] = field(init=False, repr=False)
 
@@ -175,19 +174,6 @@ def validate_config(raw: dict) -> GatewayConfig:
     debug_log = server.get("debug_log", False)
     if not isinstance(debug_log, bool):
         raise ConfigError("server.debug_log must be a boolean")
-    # extra_body: {"anthropic_messages": {...}, "openai_chat": {...}, "openai_responses": {...}}
-    # — per-protocol extra fields merged into converted upstream requests.
-    extra_body = server.get("extra_body")
-    if extra_body is not None and not isinstance(extra_body, dict):
-        raise ConfigError("server.extra_body must be an object")
-    if extra_body is not None:
-        for key, value in extra_body.items():
-            if key not in PROTOCOL_VALUES:
-                raise ConfigError(
-                    f"unknown extra_body protocol: {key} (expected one of {', '.join(PROTOCOL_VALUES)})"
-                )
-            if not isinstance(value, dict):
-                raise ConfigError(f"server.extra_body.{key} must be an object")
     endpoints_raw = raw.get("endpoints", [])
     if not isinstance(endpoints_raw, list):
         raise ConfigError("endpoints must be a list")
@@ -262,7 +248,6 @@ def validate_config(raw: dict) -> GatewayConfig:
         api_key=str(api_key),
         endpoints=endpoints,
         debug_log=debug_log,
-        extra_body=dict(extra_body) if extra_body else None,
     )
 
 
@@ -305,7 +290,6 @@ def config_to_dict(config: GatewayConfig) -> dict:
             "port": config.port,
             "api_key": config.api_key,
             "debug_log": config.debug_log,
-            **({"extra_body": dict(config.extra_body)} if config.extra_body else {}),
         },
         "endpoints": list(by_base.values()),
     }
