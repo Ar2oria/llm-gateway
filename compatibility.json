@@ -18,7 +18,7 @@
     },
     {
       "match": {"model": "*deepseek*"},
-      "capabilities": {"default_max_tokens": 131072, "thinking_budget": {"max": 16384}}
+      "capabilities": {"default_max_tokens": 131072}
     },
     {
       "match": {"model": ["gpt-[5-9]*", "gpt-[1-9][0-9]*"]},
