@@ -5,10 +5,44 @@ Responses** and **Anthropic Messages** — requests, responses and SSE streams,
 in all 12 directions.
 
 ```bash
-pip install apicompat        # or: uv add apicompat
+# Run from this directory. Python 3.11 or newer is required.
+python -m pip install .
+python examples/capabilities.py
 ```
 
 No runtime dependencies beyond the Python standard library. Python 3.11+.
+
+## Model capabilities
+
+The SDK runs independently of any gateway, rule file or model catalog.
+Pass a reusable `ModelCapabilities` when you want to tailor the conversion.
+Model names are treated as data. After upgrading, callers that relied on model
+name detection should explicitly select their settings.
+
+~~~python
+from apicompat import ModelCapabilities, convert_request
+
+model = ModelCapabilities(thinking_mode="adaptive", effort_map={"xhigh": "max"})
+body = convert_request(
+    "openai_responses", "anthropic_messages",
+    {"model": "my-model", "input": "Hello", "reasoning": {"effort": "xhigh"}},
+    capabilities=model,
+)
+assert body["thinking"] == {"type": "adaptive"}
+assert body["output_config"] == {"effort": "max"}
+~~~
+
+| Option | Behavior |
+|---|---|
+| `thinking_mode` | `adaptive` enables adaptive thinking. Manual mode (`enabled`) budgets efforts above low. By default the SDK uses manual mode. |
+| `none_mode` | Map explicit `none` to `disabled`, `between_tools` or `adaptive`. The last two use low effort. Omit to forward the effort. |
+| `thinking_budget` | Override manual token budgets by effort. The SDK leaves space for a reply and omits thinking below the 1024-token minimum. |
+| `effort_map`, `supports_effort` | Remap generated effort values or suppress the field entirely. |
+| `supports_sampling` | Set to false to omit temperature and top_p during conversion. |
+| `require_signed_thinking` | Drop unsigned reasoning summaries when constructing Messages requests. |
+| `preserve_thinking` | Preserve signatures and redacted blocks in Responses by default. Return the opaque reasoning items with the next tool result. |
+
+For a complete offline round trip, see [examples/capabilities.py](examples/capabilities.py).
 
 ## Why
 
@@ -88,15 +122,37 @@ implementation (`StreamCodec`), so their output is byte-identical.
 
 | Function | Purpose |
 |---|---|
-| `convert_request(source, target, payload, *, stream=False, options=None)` | Request body, `dict` → `dict` |
-| `convert_response(source, target, payload, *, options=None)` | Non-streaming response, `dict` → `dict` |
-| `convert_stream(source, target, chunks, *, chunk_size=64)` | SSE stream, `Iterable[bytes]` → `Iterator[bytes]` |
-| `astream(source, target, chunks, *, chunk_size=64)` | SSE stream, `AsyncIterable[bytes]` → `AsyncIterator[bytes]` |
-| `StreamCodec(source, target, *, chunk_size=64)` | Manual control: `.feed(chunk)` / `.finalize()` |
+| `convert_request(source, target, payload, *, stream=False, capabilities=..., options=None)` | Request body, `dict` → `dict` |
+| `convert_response(source, target, payload, *, capabilities=..., options=None)` | Non-streaming response, `dict` → `dict` |
+| `convert_stream(source, target, chunks, *, chunk_size=64, capabilities=..., on_event=None)` | SSE stream, `Iterable[bytes]` → `Iterator[bytes]` |
+| `astream(source, target, chunks, *, chunk_size=64, capabilities=..., on_event=None)` | SSE stream, `AsyncIterable[bytes]` → `AsyncIterator[bytes]` |
+| `StreamCodec(source, target, *, chunk_size=64, capabilities=..., on_event=None)` | Manual control: `.feed(chunk)` / `.finalize()` |
 | `encode_stream_terminator(protocol)` | Just the stream's closing event |
 
 Protocol names are `"openai_chat"`, `"openai_responses"` and
 `"anthropic_messages"`. The `Protocol` enum is accepted anywhere a name is.
+
+### Optional tool names and thinking budgets
+
+If the upstream requires globally unique tool names, use a fresh `ToolMap`
+per request. The helpers modify dictionaries in place.
+
+~~~python
+from apicompat import ToolMap, convert_request, convert_stream
+
+names = ToolMap()
+names.flatten(client_body)
+body = convert_request("openai_responses", "anthropic_messages", client_body, stream=True)
+
+# After sending body to the upstream, restore each client-facing event.
+chunks = convert_stream("anthropic_messages", "openai_responses", upstream_chunks,
+                        on_event=names.restore_event)
+~~~
+
+For a buffered response, call `names.restore_response(client_response)` after
+conversion. For async streams, use `astream` with the same callback. When
+both ends speak Responses, `map_sse(upstream_chunks, names.restore_event)`
+edits JSON data lines in an async stream without converting protocols.
 
 ### When to use `StreamCodec`
 
@@ -149,8 +205,9 @@ running sub2api's converters, replayed here and compared field by field
 change alters wire shape, that suite fails.
 
 ```bash
-uv run --package apicompat pytest packages/apicompat/tests
-uv run python packages/apicompat/examples/demo.py
+python -m pip install ".[test]"
+python -m pytest tests
+python examples/demo.py
 ```
 
 `examples/demo.py` runs offline: request conversion, response conversion,

@@ -1,0 +1,48 @@
+{
+  "profiles": {
+    "commandcode": {
+      "flatten_tools": true,
+      "fill_native_budget": true,
+      "structured_output": "prompt"
+    }
+  },
+  "rules": [
+    {
+      "match": {"model": ["gpt-[5-9]*", "gpt-[1-9][0-9]*"]},
+      "capabilities": {"supports_sampling": false}
+    },
+    {
+      "match": {"model": ["*claude-opus-*", "*claude-sonnet-*", "*claude-haiku-*", "*claude-3-7-sonnet*", "*claude-mythos-*", "*claude-fable-*"]},
+      "capabilities": {
+        "thinking_mode": "enabled",
+        "none_mode": "disabled",
+        "require_signed_thinking": true,
+        "supports_effort": false,
+        "effort_map": {"minimal": "low"}
+      }
+    },
+    {
+      "match": {"model": "*claude-opus-4-5*"},
+      "capabilities": {
+        "supports_effort": true,
+        "effort_map": {"minimal": "low", "max": "high", "xhigh": "high"}
+      }
+    },
+    {
+      "match": {"model": ["*claude-*-4-[6-9]", "*claude-*-4-[6-9]-*", "*claude-opus-[5-9]*", "*claude-sonnet-[5-9]*", "*claude-haiku-[5-9]*", "*claude-fable-[5-9]*", "*claude-mythos-[5-9]*"]},
+      "capabilities": {"thinking_mode": "adaptive", "supports_effort": true}
+    },
+    {
+      "match": {"model": "*claude-*-4-6*"},
+      "capabilities": {"effort_map": {"minimal": "low", "xhigh": "max"}}
+    },
+    {
+      "match": {"model": ["*claude-opus-5-5*", "*claude-mythos-*", "*claude-fable-*"]},
+      "capabilities": {"none_mode": "adaptive"}
+    },
+    {
+      "match": {"model": "*claude-sonnet-5-5*"},
+      "capabilities": {"none_mode": "between_tools"}
+    }
+  ]
+}

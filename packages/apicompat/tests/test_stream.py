@@ -204,3 +204,14 @@ def test_chunk_size_controls_output_fragmentation():
                                  RESPONSES_STREAM, chunk_size=0))
     assert _join(fine) == _join(coarse)
     assert len(fine) > len(coarse)
+
+
+def test_event_handler_runs_before_encoding_and_is_local_to_one_stream():
+    def edit(event):
+        if event["type"] == "content_block_delta":
+            event["delta"]["text"] = "edited"
+
+    args = ("openai_responses", "anthropic_messages", RESPONSES_STREAM)
+    changed = _join(convert_stream(*args, on_event=edit))
+    assert b'"text": "edited"' in changed
+    assert b'"text": "hello"' in _join(convert_stream(*args))

@@ -16,9 +16,12 @@ All of them share :class:`StreamCodec`, so the semantics are identical.
 
 from __future__ import annotations
 
+import json
 import logging
+from collections.abc import Callable
 from typing import AsyncIterable, AsyncIterator, Iterable, Iterator
 
+from .capabilities import DEFAULT_CAPABILITIES, ModelCapabilities
 from .converters import _DECODER_CLASSES, _ENCODER_CLASSES
 from .exceptions import ConversionError
 from .ir import IRStreamEvent, StreamEventType
@@ -28,9 +31,11 @@ from .protocol import Protocol
 #: streaming start immediately instead of waiting for a whole upstream chunk.
 DEFAULT_CHUNK_SIZE = 64
 
-#: Decoder options for every converted event.
+EventHandler = Callable[[dict], None]
+
+#: Keep events as dictionaries until the last step so callers can edit them.
 ENCODE_OPTIONS = {
-    "output_format": "sse",
+    "output_format": "dict",
     # Chat targets need the usage chunk for token accounting; the upstream
     # contract (sub2api's IncludeUsage) puts it on the final chunk.
     "include_usage": True,
@@ -63,6 +68,7 @@ class StreamCodec:
 
     ``source`` is the protocol the chunks currently speak (usually the
     upstream's), ``target`` is the protocol the caller wants.
+    on_event can edit each target event in place before serialization.
     """
 
     def __init__(
@@ -71,10 +77,14 @@ class StreamCodec:
         target: Protocol | str,
         *,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
+        capabilities: ModelCapabilities = DEFAULT_CAPABILITIES,
+        on_event: EventHandler | None = None,
     ) -> None:
         self.source = _as_protocol(source)
         self.target = _as_protocol(target)
         self.chunk_size = chunk_size
+        self.on_event = on_event
+        self._encode_options = {**ENCODE_OPTIONS, "capabilities": capabilities}
 
         # Fresh decoder/encoder per stream: both carry per-stream state
         # (block indices, sequence numbers, accumulated items).
@@ -214,8 +224,17 @@ class StreamCodec:
         for ir_event in ir_events:
             if ir_event.type == StreamEventType.DONE:
                 self._saw_termination = True
-            for encoded in self._encoder.encode_stream_event(ir_event, options=ENCODE_OPTIONS):
-                out.extend(_split(encoded, self.chunk_size))
+            events = self._encoder.encode_stream_event(ir_event, options=self._encode_options)
+            for event in events:
+                out.extend(_split(self._encode_sse(event), self.chunk_size))
+
+    def _encode_sse(self, event: dict | str) -> str:
+        if event == "[DONE]":
+            return "data: [DONE]\n\n"
+        if self.on_event:
+            self.on_event(event)
+        prefix = "" if self.target == Protocol.OPENAI_CHAT else f"event: {event['type']}\n"
+        return f"{prefix}data: {json.dumps(event)}\n\n"
 
 
 def _split(encoded: str, chunk_size: int) -> list[bytes]:
@@ -231,6 +250,8 @@ def convert_stream(
     chunks: Iterable[bytes],
     *,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    capabilities: ModelCapabilities = DEFAULT_CAPABILITIES,
+    on_event: EventHandler | None = None,
 ) -> Iterator[bytes]:
     """Convert a whole SSE stream, synchronously.
 
@@ -242,7 +263,7 @@ def convert_stream(
         for chunk in convert_stream("openai_responses", "anthropic_messages", upstream):
             response_stream.write(chunk)
     """
-    codec = StreamCodec(source, target, chunk_size=chunk_size)
+    codec = StreamCodec(source, target, chunk_size=chunk_size, capabilities=capabilities, on_event=on_event)
     for chunk in chunks:
         yield from codec.feed(chunk)
     yield from codec.finalize()
@@ -254,13 +275,15 @@ async def astream(
     chunks: AsyncIterable[bytes],
     *,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
+    capabilities: ModelCapabilities = DEFAULT_CAPABILITIES,
+    on_event: EventHandler | None = None,
 ) -> AsyncIterator[bytes]:
     """Convert an SSE stream that arrives asynchronously.
 
     The conversion itself is pure CPU work, so it runs inline on the event
     loop; only the upstream read is awaited.
     """
-    codec = StreamCodec(source, target, chunk_size=chunk_size)
+    codec = StreamCodec(source, target, chunk_size=chunk_size, capabilities=capabilities, on_event=on_event)
     async for chunk in chunks:
         for out in codec.feed(chunk):
             yield out
@@ -284,3 +307,25 @@ def encode_stream_terminator(protocol: Protocol | str) -> bytes:
     # The gateway has always joined these with newlines; keep that shape so
     # downstream byte comparisons stay identical.
     return "\n".join(events).encode()
+
+
+async def _lines(chunks: AsyncIterable[bytes]) -> AsyncIterator[bytes]:
+    pending = b""
+    async for chunk in chunks:
+        parts = (pending + chunk).split(b"\n")
+        pending = parts.pop()
+        for part in parts:
+            yield part + b"\n"
+    if pending:
+        yield pending
+
+
+async def map_sse(chunks: AsyncIterable[bytes], on_event: EventHandler) -> AsyncIterator[bytes]:
+    """Edit JSON data lines without protocol conversion. Keep SSE metadata intact."""
+    async for line in _lines(chunks):
+        if not line.startswith(b"data:") or line[5:].strip() in (b"", b"[DONE]"):
+            yield line
+            continue
+        event = json.loads(line[5:])
+        on_event(event)
+        yield b"data: " + json.dumps(event, ensure_ascii=False).encode() + b"\n"

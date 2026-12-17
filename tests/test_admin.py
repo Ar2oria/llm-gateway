@@ -1204,3 +1204,35 @@ def test_list_prompt_templates_read_only(tmp_path):
     resp = client.get("/admin/api/prompt-templates")
     assert resp.status_code == 200
     assert resp.json() == {"templates": ["empty", "system-prompt"]}
+
+
+def test_model_compatibility(tmp_path):
+    client, path = make_app(tmp_path)
+    url = "/admin/api/endpoints/models"
+    base = load_config(path).endpoints[0].base_url
+    params = {"base_url": base, "name": "custom"}
+    created = client.post(url, params={"base_url": base},
+                          json={"name": "custom", "compatibility": "commandcode"})
+    assert created.status_code == 201
+    assert created.json()["compatibility"] == "commandcode"
+    assert client.put(url, params=params, json={"compatibility": "unknown"}).status_code == 400
+    assert client.put(url, params=params, json={}).json()["compatibility"] == "commandcode"
+    assert client.put(url, params=params, json={"compatibility": None}).status_code == 200
+    assert next(e for e in load_config(path).endpoints if e.model == "custom").compatibility is None
+
+
+def test_reload_profiles_without_rewriting_config(tmp_path, monkeypatch):
+    from gateway.compat import rules as compatibility
+
+    rules = tmp_path / "rules.json"
+    rules.write_text("{}")
+    monkeypatch.setattr(compatibility, "RULES_PATH", rules)
+    client, path = make_app(tmp_path)
+    original = path.read_bytes()
+    assert client.get("/admin/api/compatibility").json() == []
+    rules.write_text('{"profiles":{"my-profile":{"flatten_tools":true}}}')
+    assert client.post("/admin/api/compatibility/reload").json() == ["my-profile"]
+    rules.write_text('{"profiles":{"bad":{"thinking_mode":"typo"}}}')
+    assert client.post("/admin/api/compatibility/reload").status_code == 400
+    assert client.get("/admin/api/compatibility").json() == ["my-profile"]
+    assert path.read_bytes() == original

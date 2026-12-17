@@ -92,6 +92,18 @@ def register_admin_routes(app: FastAPI, store: ConfigStore,
         cfg = store.config
         return _json_response({"host": cfg.host, "port": cfg.port, "api_key": cfg.api_key})
 
+    @app.get("/admin/api/compatibility")
+    async def compatibility_profiles():
+        return store.config.profiles
+
+    @app.post("/admin/api/compatibility/reload")
+    async def reload_compatibility():
+        try:
+            store.reload_compatibility()
+        except ConfigError as exc:
+            return _error(400, str(exc))
+        return store.config.profiles
+
     @app.api_route("/admin/api/endpoints", methods=["GET"])
     async def list_endpoints() -> Response:
         return _json_response(store.endpoint_dicts())
@@ -180,7 +192,8 @@ def register_admin_routes(app: FastAPI, store: ConfigStore,
         system_prompt = payload.get("system_prompt") or None
         protocol = payload.get("protocol") or None
         try:
-            ep = store.add_model(base_url, str(name), upstream_model, system_prompt, pricing, protocol)
+            ep = store.add_model(base_url, str(name), upstream_model, system_prompt, pricing, protocol,
+                                 compatibility=payload.get("compatibility"))
         except NotFoundError as exc:
             return _error(404, str(exc))
         except ConfigError as exc:
@@ -210,7 +223,8 @@ def register_admin_routes(app: FastAPI, store: ConfigStore,
         )
         protocol = payload.get("protocol") if "protocol" in payload else _UNSET
         try:
-            ep = store.update_model(base_url, name, upstream_model, system_prompt, pricing, protocol)
+            ep = store.update_model(base_url, name, upstream_model, system_prompt, pricing, protocol,
+                                    compatibility=payload.get("compatibility", _UNSET))
         except NotFoundError as exc:
             return _error(404, str(exc))
         except ConfigError as exc:

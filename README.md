@@ -240,6 +240,7 @@ examples in `packages/apicompat/examples/demo.py`.
 |---|---|
 | [README.md](README.md) | 中文 |
 | [prompts/README.md](prompts/README.md) | Template contract (hook return values, run environment, load timing) |
+| [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) | 新手导读 · 跟踪一次请求，了解工具名还原和结构化输出校验 |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Full config reference, admin API, stats internals, architecture (for developers) |
 | [packages/apicompat/README.md](packages/apicompat/README.md) | SDK API reference |
 

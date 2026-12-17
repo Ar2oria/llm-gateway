@@ -29,6 +29,7 @@ import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from .capabilities import DEFAULT_CAPABILITIES
 from .ir import (
     IRContentBlock,
     IRDocumentBlock,
@@ -58,7 +59,7 @@ from .ir import (
 
 #: Prefix of the opaque envelope that carries a signed Anthropic thinking
 #: block inside a Responses ``reasoning.encrypted_content`` field (sub2api's
-#: bridge format — only emitted/consumed for Claude 5.5-family models).
+#: bridge format, independent of the client-facing model alias).
 ANTHROPIC_THINKING_ENVELOPE_PREFIX = "anthropic-thinking-v1:"
 
 #: Floor for ``max_output_tokens`` — very small values cause upstream API
@@ -80,40 +81,6 @@ _JSON_SEPARATORS = (",", ":")
 def _dump_compact(obj: Any) -> str:
     """Serialize without inter-token whitespace (matches Go's json.Marshal)."""
     return json.dumps(obj, separators=_JSON_SEPARATORS, ensure_ascii=False)
-
-
-def _is_reasoning_model(model: str) -> bool:
-    """Reasoning models reject sampling params via the Responses API.
-
-    ``gpt-N`` with N >= 5 and the gpt-6 sol/luna spellings are
-    reasoning-only (sub2api's isReasoningModel).
-    """
-    lowered = (model or "").strip().lower()
-    if not lowered.startswith("gpt-"):
-        return False
-    for base in ("gpt-6-sol", "gpt-6-luna"):
-        if lowered == base or lowered.startswith(base + "-"):
-            return True
-    rest = lowered[4:]
-    digits = ""
-    for ch in rest:
-        if not ch.isdigit():
-            break
-        digits += ch
-    if not digits:
-        return False
-    try:
-        return int(digits) >= 5
-    except ValueError:
-        return False
-
-
-def _is_claude_55(model: str) -> bool:
-    """Claude 5.5 family — the only models that round-trip thinking
-    signatures through the envelope (sub2api's IsOpus55/IsSonnet55/...)."""
-    return bool(
-        re.search(r"claude-(opus|sonnet|haiku)-5-5", (model or "").lower())
-    )
 
 
 def _from_responses_call_id_response(call_id: str) -> str:
@@ -304,9 +271,6 @@ class OpenAIResponsesDecoder:
             model=payload.get("model", ""),
             stream=payload.get("stream", False),
         )
-        # Remember the model for the reasoning-envelope gate (Claude 5.5
-        # family only, sub2api rule).
-        self._current_model = ir.model
 
         # instructions + developer/system items → system parts (joined
         # "\n\n" for ``system``, kept separately in ``system_parts``).
@@ -428,14 +392,9 @@ class OpenAIResponsesDecoder:
                 continue
 
             if item_type == "reasoning":
-                # Marked Anthropic bridge envelopes replay only for Claude
-                # 5.5-family models (sub2api rule); plain summary text
-                # always survives as a thinking block so the Chat bridge can
-                # replay it as reasoning_content.
-                block = None
-                encrypted = item.get("encrypted_content", "")
-                if _is_claude_55(self._current_model or "") and encrypted:
-                    block = _decode_thinking_envelope(str(encrypted))
+                # Only our prefixed envelope can carry a replayable signature.
+                encrypted = item.get("encrypted_content") or ""
+                block = _decode_thinking_envelope(str(encrypted))
                 if block is None:
                     summary_text = ""
                     for s in item.get("summary", []) or []:
@@ -826,7 +785,6 @@ class OpenAIResponsesDecoder:
         # Terminal usage / stop bookkeeping.
         self._s_response_id: str = ""
         self._s_model: str = ""
-        self._current_model: Optional[str] = None
 
     def decode_stream_event(
         self, event: Union[Dict[str, Any], str]
@@ -1394,12 +1352,10 @@ class OpenAIResponsesEncoder:
                 ir.generation_config.max_tokens, MIN_MAX_OUTPUT_TOKENS
             )
 
-        # Reasoning models (gpt-5+) reject sampling params with a 400.
-        if not _is_reasoning_model(ir.model):
-            if ir.generation_config.temperature is not None:
-                payload["temperature"] = ir.generation_config.temperature
-            if ir.generation_config.top_p is not None:
-                payload["top_p"] = ir.generation_config.top_p
+        if ir.generation_config.temperature is not None:
+            payload["temperature"] = ir.generation_config.temperature
+        if ir.generation_config.top_p is not None:
+            payload["top_p"] = ir.generation_config.top_p
 
         if ir.stream:
             payload["stream"] = True
@@ -1683,14 +1639,14 @@ class OpenAIResponsesEncoder:
     ) -> Dict[str, Any]:
         """Encode IR response to OpenAI Responses format (sub2api's
         AnthropicToResponsesResponse semantics)."""
-        is55 = _is_claude_55(ir.model)
+        preserve = (options or {}).get("capabilities", DEFAULT_CAPABILITIES).preserve_thinking
 
         outputs: List[Dict[str, Any]] = []
         msg_parts: List[Dict[str, Any]] = []
 
         for block in ir.content:
             if isinstance(block, IRThinkingBlock):
-                if is55 and (block.signature or block.redacted_data):
+                if preserve and (block.signature or block.redacted_data):
                     item: Dict[str, Any] = {
                         "type": "reasoning",
                         "id": _generate_item_id(),
@@ -1713,7 +1669,7 @@ class OpenAIResponsesEncoder:
                     )
 
             elif isinstance(block, IRTextBlock):
-                if is55 and block.text:
+                if preserve and block.text:
                     outputs.append(
                         {
                             "type": "message",
@@ -1827,9 +1783,7 @@ class OpenAIResponsesEncoder:
             response = ir_event.response
             if response is not None:
                 self._e_response_id = response.id or self._e_response_id
-                self._e_preserve_sig = self._e_preserve_sig or _is_claude_55(
-                    response.model or ""
-                )
+                self._e_preserve_sig = options.get("capabilities", DEFAULT_CAPABILITIES).preserve_thinking
                 if not self._e_model:
                     self._e_model = response.model
                 usage = response.usage
@@ -2191,7 +2145,9 @@ class OpenAIResponsesEncoder:
                     {"type": "summary_text", "text": self._e_summary}
                 ]
 
-        self._e_outputs.append(item)
+        # Keep the original name for the terminal snapshot. An event handler
+        # may restore a namespace on the outgoing output_item.done dictionary.
+        self._e_outputs.append(item.copy())
         output_index = self._e_output_index
 
         # Reset per-item state.

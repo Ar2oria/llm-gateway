@@ -28,6 +28,7 @@ parity suite in ``tests/parity``.
 
 from __future__ import annotations
 
+from .capabilities import ModelCapabilities
 from .converters import convert_request, convert_response
 from .exceptions import (
     CapabilityNotSupportedError,
@@ -43,9 +44,12 @@ from .ir import (
     IRUsage,
 )
 from .protocol import Protocol
+from .thinking import fill_thinking_budget
+from .tools import ToolMap
 from .stream import (
     StreamCodec,
     astream,
+    map_sse,
     convert_stream,
     encode_stream_terminator,
 )
@@ -61,7 +65,11 @@ __all__ = [
     "astream",
     "StreamCodec",
     "encode_stream_terminator",
+    "map_sse",
+    "ToolMap",
+    "fill_thinking_budget",
     # Types
+    "ModelCapabilities",
     "Protocol",
     "IRRequest",
     "IRResponse",

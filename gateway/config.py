@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from urllib.parse import urlsplit
 from apicompat import Protocol
+
+from gateway.compat.rules import Capabilities, load_rules
 
 
 class ConfigError(Exception):
@@ -85,6 +87,8 @@ class EndpointConfig:
     prompt_template: str | None = None  # template NAME (not body); resolved per request by gateway.prompt_templates
     pricing: dict[str, float] | None = None
     protocol: str | None = None  # pinned protocol: "anthropic_messages" | "openai_chat" | "openai_responses"
+    compatibility: str | None = None
+    capabilities: Capabilities = field(default_factory=Capabilities, repr=False)
     models_news: list[str] = field(default_factory=list)  # upstream ids flagged 模型上新; written by the watcher only
 
 
@@ -96,6 +100,19 @@ class GatewayConfig:
     endpoints: list[EndpointConfig]
     debug_log: bool = False
     extra_body: dict[str, dict[str, object]] | None = None  # per-protocol extra fields merged into converted upstream requests: {"anthropic_messages": {...}, "openai_chat": {...}, "openai_responses": {...}}
+
+    profiles: tuple[str, ...] = field(init=False, repr=False)
+
+    def __post_init__(self):
+        try:
+            book = load_rules()
+            self.profiles = tuple(book.profiles)
+            self.endpoints = [
+                replace(ep, capabilities=book.resolve(ep.upstream_model or ep.model, ep.base_url, ep.compatibility))
+                for ep in self.endpoints
+            ]
+        except (OSError, ValueError) as exc:
+            raise ConfigError(f"compatibility.json: {exc}") from exc
 
 
 def normalize_base_url(url: str) -> str:
@@ -209,6 +226,7 @@ def validate_config(raw: dict) -> GatewayConfig:
             if not name:
                 raise ConfigError("each model entry requires a 'name'")
             pricing = _validate_pricing(model_entry.get("pricing"))
+            compatibility = model_entry.get("compatibility")
             protocol = model_entry.get("protocol")
             if protocol is not None and protocol not in PROTOCOL_VALUES:
                 raise ConfigError(
@@ -232,6 +250,7 @@ def validate_config(raw: dict) -> GatewayConfig:
                 system_prompt=str(model_entry["system_prompt"]) if model_entry.get("system_prompt") else None,
                 prompt_template=prompt_template,
                 pricing=pricing,
+                compatibility=compatibility,
                 protocol=str(protocol) if protocol else None,
                 models_news=models_news,
             ))
@@ -273,6 +292,8 @@ def config_to_dict(config: GatewayConfig) -> dict:
             model_entry["system_prompt"] = ep.system_prompt
         if ep.pricing:
             model_entry["pricing"] = dict(ep.pricing)
+        if ep.compatibility:
+            model_entry["compatibility"] = ep.compatibility
         if ep.protocol:
             model_entry["protocol"] = ep.protocol
         if ep.prompt_template:

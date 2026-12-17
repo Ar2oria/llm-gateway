@@ -14,17 +14,19 @@ httpx/SSE machinery.
 
 import json
 import zlib
-from typing import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
 
 from apicompat import (
+    ModelCapabilities,
     Protocol,
     astream,
+    map_sse,
     convert_request,
     convert_response,
     encode_stream_terminator,
 )
 from gateway.config import detect_format
-from dataclasses import dataclass
 
 # Client-facing format (from detect_format) -> converter protocol.
 FORMAT_TO_PROTOCOL = {
@@ -49,6 +51,7 @@ class ConvertStats:
     path: str = ""
     source: Protocol | None = None
     target: Protocol | None = None
+    capabilities: ModelCapabilities = ModelCapabilities()
 
     def need_convert(self):
         return self.target is not None and self.source != self.target
@@ -57,6 +60,7 @@ class ConvertStats:
         if not self.need_convert():
             return self.path
         return _PROTOCOL_PATH[self.target]
+
 
 class ConversionFailed(Exception):
     """Request/response conversion failed (client-visible; do not proxy)."""
@@ -87,7 +91,8 @@ def require_supported(path: str) -> str:
 
 
 def get_convert_stats(path: str, pinned_protocol: str | None,
-                      source_format: str | None = None) -> ConvertStats:
+                      source_format: str | None = None,
+                      capabilities: ModelCapabilities = ModelCapabilities()) -> ConvertStats:
     """Build the conversion plan for one request.
 
     ``source_format`` is the value a previous :func:`require_supported` call
@@ -96,28 +101,14 @@ def get_convert_stats(path: str, pinned_protocol: str | None,
     """
     fmt = require_supported(path) if source_format is None else source_format
     target = Protocol[pinned_protocol.upper()] if pinned_protocol is not None else None
-    return ConvertStats(path, FORMAT_TO_PROTOCOL[fmt], target)
+    return ConvertStats(path, FORMAT_TO_PROTOCOL[fmt], target, capabilities)
 
 
 def protocol_convert(
     convert_stats: ConvertStats,
     data: dict,
 ) -> dict:
-    """Convert a request body from the path's format into the model's pinned
-    protocol, then rewrite the model name (upstream_model wins over the
-    converter's passthrough of the client-facing name).
-
-    ``extra_body`` (from the global config) is a per-protocol map:
-    ``{"anthropic_messages": {...}, "openai_chat": {...}, "openai_responses": {...}}``.
-    Only the sub-dict matching the pinned protocol is merged into the
-    converted request — used to supply protocol-specific params the source
-    format cannot express (e.g. Responses-only ``store``/``include``/``text``
-    when converting from Anthropic).
-
-    Raises ConversionFailed when conversion is impossible (e.g. the client
-    sent no max_tokens but the target requires one).
-    """
-
+    """Convert protocols only. The caller applies model and extra_body overrides."""
     if not convert_stats.need_convert():
         return data
 
@@ -126,7 +117,10 @@ def protocol_convert(
 
     stream = bool(data.get("stream"))
     try:
-        converted = convert_request(source, target, data, stream=stream)
+        converted = convert_request(
+            source, target, data, stream=stream, capabilities=convert_stats.capabilities,
+            options={"defer_thinking_budget": True},
+        )
     except Exception as exc:
         raise ConversionFailed(f"request conversion to {target} failed: {exc}") from exc
 
@@ -148,7 +142,8 @@ def _decompress_content(content: bytes) -> bytes:
 
 def convert_response_body(
     content: bytes,
-    convert_stats: ConvertStats
+    convert_stats: ConvertStats,
+    on_response: Callable[[dict], None] | None = None,
 ) -> bytes:
     """Convert a non-streaming upstream response body (in the model's pinned
     protocol) back into the client's original format. Accepts gzip/deflate
@@ -177,26 +172,28 @@ def convert_response_body(
                 },
             }).encode()
         return json.dumps(data).encode()
-    try:
-        converted = convert_response(convert_stats.target, convert_stats.source, data)
-    except Exception as exc:
-        raise ConversionFailed(f"response conversion from {convert_stats.target} failed: {exc}") from exc
-    return json.dumps(converted).encode()
+    if convert_stats.need_convert():
+        try:
+            data = convert_response(
+                convert_stats.target, convert_stats.source, data,
+                capabilities=convert_stats.capabilities,
+            )
+        except Exception as exc:
+            raise ConversionFailed(f"response conversion from {convert_stats.target} failed: {exc}") from exc
+    if on_response:
+        on_response(data)
+    return json.dumps(data).encode()
 
 
-async def convert_sse_chunks(
+def convert_sse_chunks(
     chunks: AsyncIterator[bytes],
-    convert_stats: ConvertStats
+    convert_stats: ConvertStats,
+    on_event: Callable[[dict], None] | None = None,
 ) -> AsyncIterator[bytes]:
-    """Convert an upstream SSE stream (in the model's pinned protocol) into
-    the client's original format.
-
-    Delegates to the SDK's :func:`apicompat.astream`, which buffers partial
-    lines across chunks, re-emits converted events in small pieces so the
-    client sees streaming start immediately, and synthesizes a termination
-    sequence when the upstream stops without one (sub2api's Finalize pass).
-    """
-
-    async for out in astream(convert_stats.target, convert_stats.source, chunks):
-        yield out
-
+    """Use just one SSE reader. Unmodified streams pass through byte for byte."""
+    if convert_stats.need_convert():
+        return astream(convert_stats.target, convert_stats.source, chunks,
+                       capabilities=convert_stats.capabilities, on_event=on_event)
+    if on_event:
+        return map_sse(chunks, on_event)
+    return chunks

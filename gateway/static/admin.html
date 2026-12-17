@@ -144,6 +144,7 @@
   <button id="refresh-btn">刷新</button>
   <button id="add-endpoint-btn" class="primary">+ 添加接入点</button>
   <button id="extra-body-btn">附加请求字段</button>
+  <button id="reload-compatibility">重载兼容规则</button>
 </header>
 
 <main id="endpoint-list">
@@ -235,6 +236,7 @@ const overlay = document.getElementById("modal-overlay");
 overlay.addEventListener("click", (e) => { if (e.target === overlay) closeModal(); });
 const listEl = document.getElementById("endpoint-list");
 let endpoints = [];
+let profiles = [];
 let serverInfo = null;      // /admin/api/server 响应（api_key 哨兵，生成 curl 用）
 let expanded = new Set();
 let currentTab = "endpoints";
@@ -275,7 +277,9 @@ function toast(message, kind) {
 
 async function loadEndpoints() {
   try {
-    endpoints = await api("GET", "/admin/api/endpoints");
+    [endpoints, profiles] = await Promise.all([
+      api("GET", "/admin/api/endpoints"), api("GET", "/admin/api/compatibility")
+    ]);
     render();
   } catch (err) {
     toast(err.message, "error");
@@ -781,6 +785,11 @@ function openModelModal(baseUrl, model) {
     '<input type="text" id="m-upstream" value="' + escapeAttr(isEdit ? (model.upstream_model || "") : "") + '" placeholder="可选">' +
     '<label>协议</label>' +
     '<select id="m-protocol">' + protocolOptions + '</select>' +
+    '<label>兼容策略</label>' +
+    '<select id="m-compatibility"><option value="">默认</option>' +
+    profiles.map(name => '<option value="' + escapeAttr(name) + '"' +
+      (isEdit && model.compatibility === name ? " selected" : "") + '>' + escapeHtml(name) + '</option>').join("") +
+    '</select>' +
     promptLabel +
     promptField +
     '<label>输入价格（$/1M tokens，可留空）</label>' +
@@ -821,6 +830,7 @@ function openModelModal(baseUrl, model) {
     const payload = {
       upstream_model: document.getElementById("m-upstream").value.trim() || null,
       protocol: document.getElementById("m-protocol").value || null,
+      compatibility: document.getElementById("m-compatibility").value || null,
       pricing: Object.keys(pricing).length ? pricing : null,
     };
     // 注入中不发 system_prompt：后端以「键缺失」表示保留原手写提示词
@@ -2483,6 +2493,14 @@ function renderRequestsFilters() {
 
 document.getElementById("add-endpoint-btn").addEventListener("click", () => openEndpointModal(null));
 document.getElementById("extra-body-btn").addEventListener("click", () => openExtraBodyModal());
+document.getElementById("reload-compatibility").addEventListener("click", async () => {
+  try {
+    profiles = await api("POST", "/admin/api/compatibility/reload");
+    toast("兼容规则已更新");
+  } catch (err) {
+    toast(err.message, "error");
+  }
+});
 document.getElementById("refresh-btn").addEventListener("click", () => {
   if (currentTab === "stats") { loadStatsTop(); loadCards(); }
   else { loadEndpoints(); }

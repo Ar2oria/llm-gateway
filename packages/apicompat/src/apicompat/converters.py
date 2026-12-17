@@ -7,6 +7,7 @@ Supports all 6 conversion directions for requests, responses, and streams.
 
 from typing import Any, Dict, List, Optional, Union
 
+from .capabilities import DEFAULT_CAPABILITIES, ModelCapabilities
 from .ir import IRRequest
 from .protocol import Protocol
 
@@ -78,6 +79,7 @@ def convert_request(
     payload: Dict[str, Any],
     *,
     stream: bool = False,
+    capabilities: ModelCapabilities = DEFAULT_CAPABILITIES,
     options: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
@@ -88,6 +90,7 @@ def convert_request(
         target_protocol: The target API protocol
         payload: The request payload in source format
         stream: Whether this is a streaming request
+        capabilities: Protocol features of the upstream model
         options: Optional conversion options
 
     Returns:
@@ -103,7 +106,7 @@ def convert_request(
     # into per-direction bridges (e.g. Responses text.verbosity comes from
     # the Anthropic bridge only; unsigned thinking wraps in <thinking> tags
     # only on the Chat bridge).
-    options = {**(options or {}), "source": source.value}
+    options = {**(options or {}), "source": source.value, "capabilities": capabilities}
 
     # Decode to IR
     decoder = _DECODER_CLASSES[source]()
@@ -114,6 +117,9 @@ def convert_request(
     if stream:
         ir_request.stream = True
     _apply_default_parameters(ir_request, options)
+    if not capabilities.supports_sampling:
+        ir_request.generation_config.temperature = None
+        ir_request.generation_config.top_p = None
 
     # Encode to target
     encoder = _ENCODERS[target]
@@ -147,6 +153,7 @@ def convert_response(
     target_protocol: Union[Protocol, str],
     payload: Dict[str, Any],
     *,
+    capabilities: ModelCapabilities = DEFAULT_CAPABILITIES,
     options: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
@@ -156,6 +163,7 @@ def convert_response(
         source_protocol: The source API protocol
         target_protocol: The target API protocol
         payload: The response payload in source format
+        capabilities: Protocol features of the upstream model
         options: Optional conversion options
 
     Returns:
@@ -166,7 +174,7 @@ def convert_response(
     """
     source = _get_protocol(source_protocol)
     target = _get_protocol(target_protocol)
-    options = {**(options or {}), "source": source.value}
+    options = {**(options or {}), "source": source.value, "capabilities": capabilities}
 
     # Decode to IR
     decoder = _DECODER_CLASSES[source]()

@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from apicompat import Protocol, convert_request, convert_response
+from apicompat import ModelCapabilities, Protocol, convert_request, convert_response
 from apicompat.anthropic_messages import (
     AnthropicMessagesDecoder,
     AnthropicMessagesEncoder,
@@ -86,13 +86,20 @@ def _normalize(value):
 def _run_conversion(case):
     """Run one fixture through this project's converter."""
     direction = case["direction"]
+    # Match the reference provider settings explicitly. The SDK has no catalog.
+    payload = case.get("input") or case.get("inputs", [{}])[0].get("message", {})
+    model = payload.get("model", "")
+    caps = ModelCapabilities(
+        supports_sampling=model != "gpt-5",
+        preserve_thinking=model == "claude-opus-5-5",
+    )
     # sub2api's response converters take the client-facing model as a
     # parameter (it wins over the upstream response's model).
     model_options = {"model": case["client_model"]} if case.get("client_model") else None
 
     if direction == "anthropic_to_responses_request":
         return convert_request(
-            Protocol.ANTHROPIC_MESSAGES, Protocol.OPENAI_RESPONSES, case["input"]
+            Protocol.ANTHROPIC_MESSAGES, Protocol.OPENAI_RESPONSES, case["input"], capabilities=caps
         )
 
     if direction == "responses_to_anthropic_response":
@@ -110,7 +117,7 @@ def _run_conversion(case):
 
     if direction == "anthropic_to_responses_response":
         return convert_response(
-            Protocol.ANTHROPIC_MESSAGES, Protocol.OPENAI_RESPONSES, case["input"]
+            Protocol.ANTHROPIC_MESSAGES, Protocol.OPENAI_RESPONSES, case["input"], capabilities=caps
         )
 
     if direction == "responses_stream_to_anthropic":
@@ -131,14 +138,14 @@ def _run_conversion(case):
         events = []
         for raw in case.get("inputs", []):
             for ir_event in decoder.decode_stream_event(raw):
-                events.extend(encoder.encode_stream_event(ir_event))
+                events.extend(encoder.encode_stream_event(ir_event, options={"capabilities": caps}))
         if case.get("finalize"):
             events.extend(encoder.finalize())
         return events
 
     if direction == "anthropic_to_chat_request":
         return convert_request(
-            Protocol.ANTHROPIC_MESSAGES, Protocol.OPENAI_CHAT, case["input"]
+            Protocol.ANTHROPIC_MESSAGES, Protocol.OPENAI_CHAT, case["input"], capabilities=caps
         )
 
     if direction == "chat_to_anthropic_response":
@@ -163,7 +170,7 @@ def _run_conversion(case):
 
     if direction == "chat_to_responses_request":
         return convert_request(
-            Protocol.OPENAI_CHAT, Protocol.OPENAI_RESPONSES, case["input"]
+            Protocol.OPENAI_CHAT, Protocol.OPENAI_RESPONSES, case["input"], capabilities=caps
         )
 
     if direction == "responses_to_chat_response":

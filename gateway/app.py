@@ -14,7 +14,9 @@ import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import StreamingResponse
 
+from apicompat import fill_thinking_budget
 from gateway.admin import register_admin_routes
+from gateway.compat import ResponseAdapter, for_model
 from gateway.config import (
     EndpointConfig,
     GatewayConfig,
@@ -283,14 +285,18 @@ async def _rewrite_body(app: FastAPI,
         if prompt_body:
             _rewrite_system_prompt(data, prompt_body, final_protocol)
 
-    if extra_body and convert_stats.need_convert():
-        extra = extra_body.get(final_protocol.value)
-        if extra:
-            for key, value in extra.items():
-                if value is None:
-                    data.pop(key, None)
-                else:
-                    data[key] = value
+    converted = convert_stats.need_convert()
+    extra = (extra_body or {}).get(final_protocol.value, {}) if converted else {}
+    for key, value in extra.items():
+        if value is None:
+            data.pop(key, None)
+        else:
+            data[key] = value
+
+    # max_tokens may have changed above. Explicit output_config always wins.
+    caps = endpoint.capabilities
+    if final_protocol == Protocol.ANTHROPIC_MESSAGES and (converted or caps.fill_native_budget):
+        fill_thinking_budget(data, caps, generated_effort=converted and "output_config" not in extra)
 
 
 def _reasoning_effort(data: dict) -> str | None:
@@ -412,8 +418,13 @@ class _UsageCapture:
             logger.exception("failed to record usage stats")
 
 
-def _sse_response(upstream_resp: httpx.Response, resp_headers: dict[str, str],
-                  capture: _UsageCapture, convert_stats: ConvertStats) -> StreamingResponse:
+async def _sse_response(
+    upstream_resp: httpx.Response,
+    resp_headers: dict[str, str],
+    capture: _UsageCapture,
+    convert_stats: ConvertStats,
+    compat: ResponseAdapter | None = None,
+) -> Response:
     """Stream an SSE response chunk-by-chunk, scanning a decompressed copy
     for usage; upstream_resp.aclose() is guaranteed in the finally block —
     important for client-disconnect cleanup. When ``converting``, the chunks
@@ -423,11 +434,9 @@ def _sse_response(upstream_resp: httpx.Response, resp_headers: dict[str, str],
     async def _stream_upstream() -> AsyncIterator[bytes]:
         scanner = SseUsageScanner() if capture.active else None
         content_at: float | None = None
-        upstream = upstream_resp.aiter_raw()
-        chunks: AsyncIterator[bytes] = (
-            convert_sse_chunks(upstream, convert_stats)
-            if convert_stats.need_convert() else upstream
-        )
+        upstream = upstream_resp.aiter_bytes() if compat else upstream_resp.aiter_raw()
+        on_event = compat.on_event if compat and compat.needs_restore else None
+        chunks = convert_sse_chunks(upstream, convert_stats, on_event)
         try:
             async for chunk in chunks:
                 if scanner is not None:
@@ -446,6 +455,12 @@ def _sse_response(upstream_resp: httpx.Response, resp_headers: dict[str, str],
                 capture.record_stream(scanner, content_at)
             await upstream_resp.aclose()
 
+    if compat and compat.output and upstream_resp.is_success:
+        # Validate before sending HTTP headers so invalid JSON can return 502.
+        content = b"".join([chunk async for chunk in _stream_upstream()])
+        compat.output.validate()
+        return Response(content, status_code=upstream_resp.status_code, headers=resp_headers)
+
     return StreamingResponse(
         _stream_upstream(),
         status_code=upstream_resp.status_code,
@@ -453,13 +468,20 @@ def _sse_response(upstream_resp: httpx.Response, resp_headers: dict[str, str],
     )
 
 
-async def _buffered_response(upstream_resp: httpx.Response, resp_headers: dict[str, str],
-                             capture: _UsageCapture, convert_stats: ConvertStats) -> Response:
+async def _buffered_response(
+    upstream_resp: httpx.Response,
+    resp_headers: dict[str, str],
+    capture: _UsageCapture,
+    convert_stats: ConvertStats,
+    compat: ResponseAdapter | None = None,
+) -> Response:
     """Buffer a non-SSE response whole and return it unchanged (gzip and
     other encodings pass through untouched); usage is extracted from a
     decompressed copy. When ``converting``, the buffered body is converted
     from the model's pinned protocol into the client's format first."""
-    if upstream_resp.is_stream_consumed:
+    if compat:
+        content = await upstream_resp.aread()
+    elif upstream_resp.is_stream_consumed:
         # Pre-buffered upstream (e.g. a caller-provided client whose
         # transport already read the body): content is cached.
         content = upstream_resp.content
@@ -467,9 +489,22 @@ async def _buffered_response(upstream_resp: httpx.Response, resp_headers: dict[s
         content = b"".join([chunk async for chunk in upstream_resp.aiter_raw()])
     await upstream_resp.aclose()
     capture.record_buffered(content)
-    if convert_stats.need_convert():
+    if upstream_resp.is_error:
+        detail = {}
+        if compat:
+            with contextlib.suppress(ValueError):
+                payload = json.loads(content)
+                if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                    detail = payload["error"]
+        logger.warning("upstream status=%s model=%s type=%.64r param=%.64r",
+                       upstream_resp.status_code, capture.endpoint.model,
+                       detail.get("type"), detail.get("param"))
+    on_response = None
+    if compat and compat.needs_restore and upstream_resp.is_success:
+        on_response = compat.on_response
+    if convert_stats.need_convert() or on_response:
         try:
-            content = convert_response_body(content, convert_stats)
+            content = convert_response_body(content, convert_stats, on_response)
         except ConversionFailed as exc:
             return Response(
                 content=json.dumps({"error": {"message": str(exc)}}).encode(),
@@ -685,7 +720,7 @@ def build_app(
                          request.method, path, qs, working_model)
 
         # final url
-        convert_stats = get_convert_stats(path, endpoint.protocol, source_format)
+        convert_stats = get_convert_stats(path, endpoint.protocol, source_format, endpoint.capabilities)
         upstream_path_ = convert_stats.get_target_path()
         if endpoint.base_url.find("/v1") >= 0:
             upstream_path_ = upstream_path_.replace("/v1", "")
@@ -699,15 +734,24 @@ def build_app(
 
         # final body
         body = {}
-        if len(data.keys()) > 0:
+        compat = None
+        final_protocol = convert_stats.target or convert_stats.source
+        if data:
             try:
+                compat = for_model(endpoint.capabilities, final_protocol)
+                if compat:
+                    compat.prepare(data, convert_stats.source)
                 body = protocol_convert(convert_stats, data)
-            except ConversionFailed as exc:
+                await _rewrite_body(app, endpoint, body, convert_stats, store.config.extra_body)
+                if compat:
+                    compat.finalize(body, final_protocol)
+                    logger.debug("compatibility=%s structured=%s", endpoint.compatibility,
+                                 compat.output is not None)
+            except (ConversionFailed, ValueError) as exc:
                 return error(400, str(exc))
 
-            await _rewrite_body(app, endpoint, body, convert_stats, store.config.extra_body)
         if store.config.debug_log:
-            _debug_log_request(origin_headers, headers, data, body)
+            _debug_log_request(origin_headers, headers, json.loads(raw), body)
 
         start_time = time.monotonic()
         try:
@@ -731,10 +775,10 @@ def build_app(
             endpoint=endpoint,
             start_time=start_time,
             status=upstream_resp.status_code,
-            decomp=(_decompressor(upstream_resp.headers.get("content-encoding", ""))
+            decomp=(_decompressor("" if compat else upstream_resp.headers.get("content-encoding", ""))
                     if stats_db is not None else None),
             client_protocol=convert_stats.source.value,
-            upstream_protocol=(convert_stats.target or convert_stats.source).value,
+            upstream_protocol=final_protocol.value,
             reasoning_effort=_reasoning_effort(body),
         )
 
@@ -742,12 +786,16 @@ def build_app(
             k: v for k, v in upstream_resp.headers.items()
             if k.lower() not in HOP_BY_HOP_HEADERS
         }
-        if convert_stats.need_convert():
+        if compat or convert_stats.need_convert():
             resp_headers.pop("content-encoding", None)
             resp_headers.pop("content-length", None)
 
-        if "text/event-stream" in upstream_resp.headers.get("content-type", ""):
-            return _sse_response(upstream_resp, resp_headers, capture, convert_stats)
-        return await _buffered_response(upstream_resp, resp_headers, capture, convert_stats)
+        try:
+            if "text/event-stream" in upstream_resp.headers.get("content-type", ""):
+                return await _sse_response(upstream_resp, resp_headers, capture, convert_stats, compat)
+            return await _buffered_response(upstream_resp, resp_headers, capture, convert_stats, compat)
+        except ValueError as exc:
+            logger.warning("response validation failed model=%s: %s", model, exc)
+            return error(502, str(exc))
 
     return app

@@ -9,6 +9,8 @@ import json
 from typing import Any, Dict, List, Optional, Tuple, Union
 import re
 
+from .capabilities import DEFAULT_CAPABILITIES
+from .thinking import encode_thinking, fill_thinking_budget
 from .ir import (
     ImageSourceType,
     IRContentBlock,
@@ -39,20 +41,6 @@ from .ir import (
 
 _TOP_LEVEL_COMBINATORS = ("anyOf", "oneOf", "allOf")
 
-#: Reasoning-effort clamping: Claude's output_config.effort accepts `max`,
-#: but some OpenAI-compatible upstreams (e.g. opencode Console Go) only accept
-#: none/minimal/low/medium/high/xhigh and reject `max` with a 400. Clamp the
-#: wide end to the largest value the upstream domain knows.
-_CLAMPED_EFFORT = {
-    "adaptive": "xhigh",
-}
-
-#: Placeholder signature for thinking blocks synthesized from plaintext
-#: reasoning (OpenAI Chat reasoning_content/reasoning, Responses reasoning
-#: summaries). Deprecated: sub2api-shaped output always carries a
-#: ``signature`` key (empty string when unsigned) on thinking blocks, which
-#: satisfies the same strict clients (``signature: z.string()``) without a
-#: magic value. Kept for backwards compatibility with existing tests.
 
 def _strip_top_level_combinators(schema: Any) -> Any:
     """Collapse top-level anyOf/oneOf/allOf in a tool input schema.
@@ -180,20 +168,14 @@ class AnthropicMessagesDecoder:
         # only for encoders that can use it).
         if "thinking" in payload:
             ir.thinking = self._decode_thinking_config(payload["thinking"])
-        # Claude Code sends reasoning effort in output_config.effort
-        # (minimal/low/medium/high/max, possibly xhigh); carry it into the IR
-        # so it can be emitted as OpenAI Responses "reasoning.effort" when
-        # converting. Claude's value domain is wider than some upstreams'
-        # (opencode Console Go accepts none/minimal/low/medium/high/xhigh and
-        # rejects `max` with a 400), so `max` is clamped to `xhigh`.
+        # Keep explicit effort, including max, unless thinking was disabled.
         output_config = payload.get("output_config")
         if isinstance(output_config, dict) and output_config.get("effort"):
             if ir.thinking is None:
                 ir.thinking = IRThinkingConfig()
             if ir.thinking.effort != "none":
-                ir.thinking.effort = _CLAMPED_EFFORT.get(
-                    str(output_config["effort"]), str(output_config["effort"])
-                )
+                effort = str(output_config["effort"])
+                ir.thinking.effort = "xhigh" if effort == "adaptive" else effort
 
         # sub2api semantics: Anthropic sources always resolve to an effort
         # ("none" when thinking is explicitly disabled, else output_config's
@@ -539,12 +521,12 @@ class AnthropicMessagesDecoder:
                         ),
                     )
                 )
-            elif block_type == "thinking":
+            elif block_type in ("thinking", "redacted_thinking"):
                 ir_events.append(
                     IRStreamEvent(
                         type=StreamEventType.CONTENT_BLOCK_START,
                         index=index,
-                        content_block=IRThinkingBlock(),
+                        content_block=self._decode_content_block(block),
                     )
                 )
 
@@ -696,7 +678,6 @@ class AnthropicMessagesEncoder:
     ) -> Dict[str, Any]:
         """Encode IR request to Anthropic Messages format."""
         options = options or {}
-        model_lower = ir.model.lower()
 
         # Anthropic requires max_tokens; default like sub2api rather than
         # failing the whole conversion.
@@ -707,6 +688,14 @@ class AnthropicMessagesEncoder:
         # every system/developer item into systemParts regardless of
         # position. The source protocol's own system field comes first.
         messages, system_texts = self._extract_system_messages(ir.messages)
+        caps = options.get("capabilities", DEFAULT_CAPABILITIES)
+        if caps.require_signed_thinking:
+            # A plaintext reasoning summary cannot stand in for a signed Claude block.
+            for message in messages:
+                message.content = [
+                    b for b in message.content
+                    if not isinstance(b, IRThinkingBlock) or b.signature or b.redacted_data
+                ]
         system_parts = ([ir.system] if ir.system else []) + system_texts
 
         payload: Dict[str, Any] = {
@@ -740,23 +729,10 @@ class AnthropicMessagesEncoder:
         if ir.tool_choice:
             payload["tool_choice"] = self._encode_tool_choice(ir.tool_choice)
 
-        # Thinking config: effort → output_config.effort. Non-low efforts
-        # enable thinking without deriving budget_tokens; Claude 5-5 uses
-        # adaptive thinking instead. xhigh maps back to Claude's "max".
         if ir.thinking and ir.thinking.effort:
-            effort = ir.thinking.effort
-            effort = _CLAMPED_EFFORT.get(effort, effort)
-            payload["output_config"] = {"effort": effort}
-            if effort not in ( "low", "none" ):
-                payload["thinking"] = {
-                    "type": "enabled"
-                }
-                if model_lower.find("5-5") != -1:
-                    payload["thinking"] = {
-                        "type": "adaptive"
-                    }
-            elif model_lower.find("claude") != -1:
-                payload["output_config"] = {"effort": "low"}
+            encode_thinking(payload, ir.thinking.effort, caps)
+            if not options.get("defer_thinking_budget"):
+                fill_thinking_budget(payload, caps, generated_effort=True)
 
         # Structured output: Chat's response_format / Responses' text.format
         # become Anthropic's top-level ``output_format``. Emit after the

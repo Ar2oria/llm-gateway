@@ -7,7 +7,7 @@ import os
 import stat
 import tempfile
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from gateway.config import (
@@ -76,6 +76,12 @@ class ConfigStore:
     @property
     def path(self) -> Path | None:
         return self._path
+
+    def reload_compatibility(self) -> None:
+        """Recompute capabilities without rewriting the main configuration."""
+        with self._lock:
+            config = replace(self.config)
+            self._snapshot = _Snapshot(config, ModelRouter(config), self._snapshot.raw)
 
     def update_extra_body(self, extra_body: dict[str, object] | None) -> None:
         """Set (or clear) the global server.extra_body merged into converted
@@ -155,6 +161,7 @@ class ConfigStore:
         system_prompt: str | None = None,
         pricing: dict[str, float] | None = None,
         protocol: str | None = None,
+        compatibility: str | None = None,
     ) -> EndpointConfig:
         with self._lock:
             raw = copy.deepcopy(self._snapshot.raw)
@@ -174,6 +181,8 @@ class ConfigStore:
                 model_entry["pricing"] = dict(pricing)
             if protocol:
                 model_entry["protocol"] = str(protocol)
+            if compatibility is not None:
+                model_entry["compatibility"] = compatibility
             entry["models"].append(model_entry)
             self._commit(raw)
             return self._find_model(base_url, name)
@@ -186,6 +195,7 @@ class ConfigStore:
         system_prompt: str | None | object = _UNSET,
         pricing: dict[str, float] | None | object = _UNSET,
         protocol: str | None | object = _UNSET,
+        compatibility: str | None | object = _UNSET,
     ) -> EndpointConfig:
         with self._lock:
             raw = copy.deepcopy(self._snapshot.raw)
@@ -211,6 +221,11 @@ class ConfigStore:
                     model_entry["pricing"] = dict(pricing)
                 else:
                     model_entry.pop("pricing", None)
+            if compatibility is not _UNSET:
+                if compatibility is None:
+                    model_entry.pop("compatibility", None)
+                else:
+                    model_entry["compatibility"] = compatibility
             if protocol is not _UNSET:
                 if protocol:
                     model_entry["protocol"] = str(protocol)
@@ -276,6 +291,7 @@ class ConfigStore:
                         "prompt_template": m.get("prompt_template"),
                         "pricing": m.get("pricing"),
                         "protocol": m.get("protocol"),
+                        **({"compatibility": m["compatibility"]} if m.get("compatibility") else {}),
                     }
                     for m in entry.get("models", [])
                 ],

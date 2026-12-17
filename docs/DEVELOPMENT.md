@@ -88,6 +88,7 @@ One entry per upstream base URL; `base_url` must be unique.
 | `upstream_model` | Optional. Replaces the body's `model` before forwarding. |
 | `system_prompt` | Optional. Replaces the client's system prompt (OpenAI: first `role: system` message, prepended if absent; Anthropic: top-level `system`; Responses: top-level `instructions`). |
 | `protocol` | Optional pin: `openai_chat` \| `openai_responses` \| `anthropic_messages`. Setting a value that differs from the client's format triggers conversion. |
+| `compatibility` | Optional profile from `compatibility.json`. Omit or set to `null` for automatic rules only. See the [compatibility walkthrough](COMPATIBILITY.md). |
 | `pricing` | Optional, $ per 1M tokens: `input`, `cache_read`, `cache_write`, `output`. Missing `cache_write`/`cache_read`/`output` derive from `input` (×1.25 / ×0.1 / ×5). No pricing → cost 0. |
 
 ### `server.extra_body`
@@ -124,7 +125,7 @@ by the request path:
 | `/v1/responses` | `openai_responses` |
 | anything else | `openai_chat` |
 
-- **No pin, or a match** → forwarded as-is.
+- **No pin, or a match** → skip protocol conversion. Model overrides and any selected compatibility policy still apply.
 - **Mismatch** → request body converted to the pinned protocol, sent to that
   protocol's path, and the response (streaming or not) converted back.
 

@@ -37,7 +37,6 @@ from .ir import (
 from .openai_responses import (
     MIN_MAX_OUTPUT_TOKENS,
     _dump_compact,
-    _is_reasoning_model,
     _normalize_tool_parameters,
     _sanitize_read_tool_input,
 )
@@ -902,12 +901,10 @@ class OpenAIChatEncoder:
         if ir.thinking and ir.thinking.effort:
             payload["reasoning_effort"] = ir.thinking.effort
 
-        # Sampling params: reasoning models (gpt-5+) reject them with a 400.
-        if not _is_reasoning_model(ir.model):
-            if ir.generation_config.temperature is not None:
-                payload["temperature"] = ir.generation_config.temperature
-            if ir.generation_config.top_p is not None:
-                payload["top_p"] = ir.generation_config.top_p
+        if ir.generation_config.temperature is not None:
+            payload["temperature"] = ir.generation_config.temperature
+        if ir.generation_config.top_p is not None:
+            payload["top_p"] = ir.generation_config.top_p
 
         # max_tokens → max_completion_tokens, floored at 128 (very small
         # values cause upstream API errors).
