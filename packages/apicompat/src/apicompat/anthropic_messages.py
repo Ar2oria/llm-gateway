@@ -681,7 +681,7 @@ class AnthropicMessagesEncoder:
 
         # Anthropic requires max_tokens; default like sub2api rather than
         # failing the whole conversion.
-        max_tokens = ir.generation_config.max_tokens or 8192
+        max_tokens = ir.generation_config.max_tokens or 16384
 
         # SYSTEM-role IR messages (Responses developer items, Chat system
         # messages) fold into the top-level system prompt — sub2api extracts

@@ -64,7 +64,7 @@ ANTHROPIC_THINKING_ENVELOPE_PREFIX = "anthropic-thinking-v1:"
 
 #: Floor for ``max_output_tokens`` — very small values cause upstream API
 #: errors (sub2api's DefaultMinMaxOutputTokens).
-MIN_MAX_OUTPUT_TOKENS = 128
+MIN_MAX_OUTPUT_TOKENS = 16384
 
 #: Schema name emitted when the source protocol carried none. Responses
 #: requires the field on every ``json_schema`` format; Anthropic's
