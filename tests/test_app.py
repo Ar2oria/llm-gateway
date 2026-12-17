@@ -337,8 +337,6 @@ def test_unknown_model_returns_404():
 
 
 def test_missing_model_returns_400():
-    gateway_app.working_model = None  # 重置全局回退，验证"首次缺 model 报 400"
-
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("should not be called")
 
@@ -2125,3 +2123,131 @@ def test_hook_does_not_block_the_event_loop(tmp_path):
     assert resp.status_code == 200
     # 0.6s / 0.02s ≈ 30；被阻塞时只会有 0~1 次。
     assert ticks > 10, f"event loop was blocked (only {ticks} ticks)"
+
+
+def test_model_is_required_even_after_another_request():
+    calls = []
+
+    def handler(request):
+        calls.append(request.url.host)
+        return httpx.Response(200, json={})
+
+    with make_client(handler) as client:
+        path = "/v1/messages"
+        assert client.post(path, json={"model": "gpt-4o"}).status_code == 200
+        assert client.post(path, json={"messages": []}).status_code == 400
+        assert client.get(path).status_code == 400
+        assert client.post(path, json={"model": "unknown"}).status_code == 404
+        assert client.put(path, json={}).status_code == 400
+    assert calls == ["upstream.example"]
+
+
+def _proxy_with_stats(tmp_path, handler, *, protocol=None, profile=None):
+    ep = EndpointConfig("m", "https://mock.example", protocol=protocol, compatibility=profile)
+    config = GatewayConfig("localhost", 8080, "secret", [ep])
+    upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return TestClient(build_app(config, client=upstream, stats_db_path=tmp_path / "usage.db"))
+
+
+def _only_request(client):
+    items, total = client.app.state.stats_db.list_requests(0, 2**31, None, None, 10, 0)
+    assert total == 1
+    return items[0]
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "deflate"])
+def test_compressed_sse_conversion_without_profile(tmp_path, encoding):
+    import zlib
+
+    events = [
+        {"type": "message_start", "message": {"id": "m1", "model": "m", "usage": {"input_tokens": 7}}},
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hello"}},
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 2}},
+        {"type": "message_stop"},
+    ]
+    raw = "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode()
+    data = gzip.compress(raw) if encoding == "gzip" else zlib.compress(raw)
+
+    def handler(request):
+        return httpx.Response(200, headers={"content-type": "text/event-stream", "content-encoding": encoding},
+                              stream=ChunkedStream([data[:10], data[10:]]))
+
+    with _proxy_with_stats(tmp_path, handler, protocol="anthropic_messages") as client:
+        r = client.post("/v1/responses", json={"model": "m", "input": "hi", "stream": True})
+        assert r.status_code == 200
+        assert "hello" in r.text and "response.completed" in r.text
+        assert "content-encoding" not in r.headers
+        row = _only_request(client)
+        assert (row["input_tokens"], row["output_tokens"]) == (7, 2)
+
+
+@pytest.mark.parametrize("exc,status", [(httpx.ReadTimeout, 504), (httpx.RemoteProtocolError, 502)])
+@pytest.mark.parametrize("stream", [False, True])
+def test_read_failure_closes_upstream_and_records_error(tmp_path, exc, status, stream):
+    class Broken(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"type":"response.output_text.delta","delta":"{}"}\n\n'
+            raise exc("interrupted")
+
+    content_type = "text/event-stream" if stream else "application/json"
+    upstream = RecordingResponse(200, headers={"content-type": content_type}, stream=Broken())
+    with _proxy_with_stats(tmp_path, lambda req: upstream, profile="commandcode" if stream else None) as client:
+        body = {"model": "m", "input": "hi", "stream": stream}
+        if stream:
+            body["text"] = {"format": {"type": "json_object"}}
+        r = client.post("/v1/responses", json=body)
+        assert upstream.aclose_called
+        assert r.status_code == status
+        assert _only_request(client)["status"] == status
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_validation_failure_keeps_usage_and_records_client_status(tmp_path, stream):
+    result = {"output": [{"type": "message", "content": [{"type": "output_text", "text": "oops"}]}],
+              "usage": {"input_tokens": 3, "output_tokens": 1}}
+
+    def handler(request):
+        if stream:
+            event = {"type": "response.completed", "response": result}
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  stream=httpx.ByteStream(f"data: {json.dumps(event)}\n\n".encode()))
+        return httpx.Response(200, json=result)
+
+    with _proxy_with_stats(tmp_path, handler, profile="commandcode") as client:
+        r = client.post("/v1/responses", json={"model": "m", "input": "hi", "stream": stream,
+                                             "text": {"format": {"type": "json_object"}}})
+        assert r.status_code == 502
+        row = _only_request(client)
+        assert (row["status"], row["input_tokens"], row["output_tokens"]) == (502, 3, 1)
+
+
+def test_conversion_failure_records_502(tmp_path):
+    with _proxy_with_stats(tmp_path, lambda req: httpx.Response(200, content=b"bad json"),
+                           protocol="anthropic_messages") as client:
+        r = client.post("/v1/responses", json={"model": "m", "input": "hello"})
+        assert r.status_code == _only_request(client)["status"] == 502
+
+
+def test_live_stream_interruption_keeps_sent_status(tmp_path, caplog):
+    upstream = RecordingResponse(
+        200, headers={"content-type": "text/event-stream"},
+        stream=DyingStream([b'data: {"usage":{"input_tokens":7}}\n\n']),
+    )
+    with _proxy_with_stats(tmp_path, lambda req: upstream) as client:
+        r = client.post("/v1/responses", json={"model": "m", "input": "hi", "stream": True})
+        assert r.status_code == 200
+        assert upstream.aclose_called
+        assert "upstream stream interrupted" in caplog.text
+        row = _only_request(client)
+        assert (row["status"], row["input_tokens"]) == (200, 7)
+
+
+def test_connection_failure_recorded_once(tmp_path):
+    def handler(request):
+        raise httpx.ConnectError("offline")
+
+    with _proxy_with_stats(tmp_path, handler) as client:
+        r = client.post("/v1/responses", json={"model": "m", "input": "hi"})
+        assert r.status_code == _only_request(client)["status"] == 502

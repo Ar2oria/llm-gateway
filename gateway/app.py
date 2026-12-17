@@ -344,60 +344,36 @@ def _debug_log_request(client_headers: dict, final_headers: dict,
     )
 
 
-@dataclass(frozen=True)
+@dataclass
 class _UsageCapture:
-    """Per-request usage recorder; a no-op when stats are disabled.
-
-    Holds everything needed to insert one stats row once the response
-    completes. `decomp` decompresses a *copy* of the upstream bytes purely
-    for usage extraction — the bytes forwarded to the client are untouched,
-    and capture is skipped entirely for encodings the stdlib can't parse
-    (e.g. br).
-    """
+    """Collect upstream usage now, persist it once the client status is known."""
 
     stats_db: StatsDb | None
     endpoint: EndpointConfig
     start_time: float
-    status: int
-    decomp: tuple[Callable[[bytes], bytes], Callable[[], bytes]] | None
-    client_protocol: str | None
-    upstream_protocol: str | None
+    client_protocol: str
+    upstream_protocol: str
     reasoning_effort: str | None
+    usage: Usage = Usage()
+    ttft_ms: int | None = None
 
-    @property
-    def active(self) -> bool:
-        return self.stats_db is not None and self.decomp is not None
-
-    def record_stream(self, scanner: SseUsageScanner, content_at: float | None) -> None:
-        """Record usage for an SSE response.
-
-        TTFT = time to the first event carrying model output (content/thinking/
-        tool delta), not the first byte — protocol-opening events arrive before
-        generation begins.
-        """
-        ttft = (int((content_at - self.start_time) * 1000)
-                if content_at is not None else None)
-        self._insert(scanner.usage,
-                     duration_ms=int((time.monotonic() - self.start_time) * 1000),
-                     ttft_ms=ttft)
-
-    def record_buffered(self, content: bytes) -> None:
-        """Record usage for a buffered (non-SSE) response."""
-        usage = Usage()
-        if self.active:
-            try:
-                data = json.loads(self.decomp[0](content))
-            except (ValueError, TypeError, zlib.error):
-                data = None
-            if isinstance(data, dict):
-                usage = extract_usage(data)
-        self._insert(usage,
-                     duration_ms=int((time.monotonic() - self.start_time) * 1000))
-
-    def _insert(self, usage: Usage, duration_ms: int,
-                ttft_ms: int | None = None) -> None:
+    def scan_buffered(self, content: bytes, encoding: str) -> None:
         if self.stats_db is None:
             return
+        decomp = _decompressor(encoding)
+        if decomp is None:
+            return
+        try:
+            data = json.loads(decomp[0](content))
+        except (ValueError, zlib.error):
+            return
+        if isinstance(data, dict):
+            self.usage = extract_usage(data)
+
+    def record(self, status: int) -> None:
+        if self.stats_db is None:
+            return
+        usage = self.usage
         try:
             self.stats_db.insert(
                 ts=int(time.time()),
@@ -407,9 +383,9 @@ class _UsageCapture:
                 cache_read_tokens=usage.cache_read_tokens,
                 cache_write_tokens=usage.cache_write_tokens,
                 output_tokens=usage.output_tokens,
-                status=self.status,
-                duration_ms=duration_ms,
-                ttft_ms=ttft_ms,
+                status=status,
+                duration_ms=int((time.monotonic() - self.start_time) * 1000),
+                ttft_ms=self.ttft_ms,
                 client_protocol=self.client_protocol,
                 upstream_protocol=self.upstream_protocol,
                 reasoning_effort=self.reasoning_effort,
@@ -423,49 +399,47 @@ async def _sse_response(
     resp_headers: dict[str, str],
     capture: _UsageCapture,
     convert_stats: ConvertStats,
-    compat: ResponseAdapter | None = None,
+    compat: ResponseAdapter | None,
+    decode: bool,
 ) -> Response:
-    """Stream an SSE response chunk-by-chunk, scanning a decompressed copy
-    for usage; upstream_resp.aclose() is guaranteed in the finally block —
-    important for client-disconnect cleanup. When ``converting``, the chunks
-    are converted from the model's pinned protocol into the client's format
-    before being forwarded."""
+    """Only structured output waits for validation before sending headers."""
+    output = compat.output if compat and upstream_resp.is_success else None
+    on_event = compat.on_event if compat and compat.needs_restore else None
 
     async def _stream_upstream() -> AsyncIterator[bytes]:
-        scanner = SseUsageScanner() if capture.active else None
-        content_at: float | None = None
-        upstream = upstream_resp.aiter_bytes() if compat else upstream_resp.aiter_raw()
-        on_event = compat.on_event if compat and compat.needs_restore else None
-        chunks = convert_sse_chunks(upstream, convert_stats, on_event)
+        decomp = _decompressor(resp_headers.get("content-encoding", ""))
+        scanner = SseUsageScanner() if capture.stats_db and decomp else None
+        upstream = upstream_resp.aiter_bytes() if decode else upstream_resp.aiter_raw()
         try:
-            async for chunk in chunks:
-                if scanner is not None:
-                    scanner.feed(capture.decomp[0](chunk))
-                    if content_at is None and scanner.has_content:
-                        content_at = time.monotonic()
-                yield chunk
+            async with contextlib.aclosing(upstream_resp):
+                async for chunk in convert_sse_chunks(upstream, convert_stats, on_event):
+                    if scanner is not None:
+                        scanner.feed(decomp[0](chunk))
+                        if capture.ttft_ms is None and scanner.has_content:
+                            capture.ttft_ms = int((time.monotonic() - capture.start_time) * 1000)
+                    yield chunk
         except httpx.HTTPError:
-            logger.debug("upstream stream ended prematurely", exc_info=True)
+            if output:
+                raise
+            # A live stream has already sent its HTTP status.
+            logger.warning("upstream stream interrupted model=%s", capture.endpoint.model)
             if convert_stats.need_convert():
                 yield encode_stream_terminator(convert_stats.source)
         finally:
             if scanner is not None:
-                scanner.feed(capture.decomp[1]())
+                scanner.feed(decomp[1]())
                 scanner.flush()
-                capture.record_stream(scanner, content_at)
-            await upstream_resp.aclose()
+                capture.usage = scanner.usage
+            if not output:
+                capture.record(upstream_resp.status_code)
 
-    if compat and compat.output and upstream_resp.is_success:
-        # Validate before sending HTTP headers so invalid JSON can return 502.
+    if output:
         content = b"".join([chunk async for chunk in _stream_upstream()])
-        compat.output.validate()
+        output.validate()
         return Response(content, status_code=upstream_resp.status_code, headers=resp_headers)
 
-    return StreamingResponse(
-        _stream_upstream(),
-        status_code=upstream_resp.status_code,
-        headers=resp_headers,
-    )
+    return StreamingResponse(_stream_upstream(), status_code=upstream_resp.status_code,
+                             headers=resp_headers)
 
 
 async def _buffered_response(
@@ -473,22 +447,15 @@ async def _buffered_response(
     resp_headers: dict[str, str],
     capture: _UsageCapture,
     convert_stats: ConvertStats,
-    compat: ResponseAdapter | None = None,
+    compat: ResponseAdapter | None,
+    decode: bool,
 ) -> Response:
-    """Buffer a non-SSE response whole and return it unchanged (gzip and
-    other encodings pass through untouched); usage is extracted from a
-    decompressed copy. When ``converting``, the buffered body is converted
-    from the model's pinned protocol into the client's format first."""
-    if compat:
-        content = await upstream_resp.aread()
-    elif upstream_resp.is_stream_consumed:
-        # Pre-buffered upstream (e.g. a caller-provided client whose
-        # transport already read the body): content is cached.
-        content = upstream_resp.content
-    else:
-        content = b"".join([chunk async for chunk in upstream_resp.aiter_raw()])
-    await upstream_resp.aclose()
-    capture.record_buffered(content)
+    async with contextlib.aclosing(upstream_resp):
+        if decode or upstream_resp.is_stream_consumed:
+            content = await upstream_resp.aread()
+        else:
+            content = b"".join([chunk async for chunk in upstream_resp.aiter_raw()])
+    capture.scan_buffered(content, resp_headers.get("content-encoding", ""))
     if upstream_resp.is_error:
         detail = {}
         if compat:
@@ -503,14 +470,7 @@ async def _buffered_response(
     if compat and compat.needs_restore and upstream_resp.is_success:
         on_response = compat.on_response
     if convert_stats.need_convert() or on_response:
-        try:
-            content = convert_response_body(content, convert_stats, on_response)
-        except ConversionFailed as exc:
-            return Response(
-                content=json.dumps({"error": {"message": str(exc)}}).encode(),
-                status_code=502,
-                headers={"content-type": "application/json"},
-            )
+        content = convert_response_body(content, convert_stats, on_response)
     return Response(
         content=content,
         status_code=upstream_resp.status_code,
@@ -518,7 +478,60 @@ async def _buffered_response(
     )
 
 
-working_model: str | None = None
+def _error(status: int, message: str) -> Response:
+    return Response(json.dumps({"error": {"message": message}}), status_code=status,
+                    media_type="application/json")
+
+
+async def _parse_request(request: Request) -> dict:
+    if request.method not in WITH_BODY_METHODS:
+        raise ValueError("model is required in a POST or PUT request body")
+    try:
+        data = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise ValueError("request body is not valid JSON") from exc
+    if not isinstance(data, dict):
+        raise ValueError("request body must be a JSON object")
+    model = data.get("model")
+    if not isinstance(model, str) or not model:
+        raise ValueError("request body must contain a top-level 'model' string field")
+    return data
+
+
+async def _forward(
+    client: httpx.AsyncClient,
+    request: httpx.Request,
+    capture: _UsageCapture,
+    conversion: ConvertStats,
+    compat: ResponseAdapter | None,
+) -> Response:
+    """Use the same decoding decision for headers, conversion and usage capture."""
+    try:
+        upstream = await client.send(request, stream=True)
+        decode = conversion.need_convert() or compat is not None
+        headers = {k: v for k, v in upstream.headers.items() if k.lower() not in HOP_BY_HOP_HEADERS}
+        if decode:
+            headers.pop("content-encoding", None)
+
+        if "text/event-stream" in headers.get("content-type", ""):
+            response = await _sse_response(upstream, headers, capture, conversion, compat, decode)
+        else:
+            response = await _buffered_response(upstream, headers, capture, conversion, compat, decode)
+    except httpx.HTTPError as exc:
+        logger.error("upstream request failed for %s %s (model=%s): %s: %s",
+                     request.method, request.url, capture.endpoint.model, type(exc).__name__, exc)
+        if isinstance(exc, httpx.ReadTimeout):
+            response = _error(504, "upstream read timed out")
+        else:
+            response = _error(502, "failed to reach upstream")
+    except (ConversionFailed, ValueError) as exc:
+        logger.warning("response conversion failed model=%s: %s", capture.endpoint.model, exc)
+        response = _error(502, str(exc))
+
+    # A live stream owns its usage record until the generator closes.
+    if not isinstance(response, StreamingResponse):
+        capture.record(response.status_code)
+    return response
 
 
 def build_app(
@@ -628,13 +641,6 @@ def build_app(
     )
     app.state.prompt_templates = prompt_store
 
-    def error(status: int, message: str) -> Response:
-        return Response(
-            content=json.dumps({"error": {"message": message}}),
-            status_code=status,
-            media_type="application/json",
-        )
-
     # Must be registered before the catch-all route so it is matched first.
     @app.api_route("/v1/models", methods=["GET", "HEAD"])
     async def models_list() -> Response:
@@ -657,67 +663,22 @@ def build_app(
         methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"],
     )
     async def proxy_request(request: Request) -> Response:
-        global working_model
-
-        # Only the three inference protocols are proxied. Reject everything
-        # else before touching the body: Files/count_tokens/batch requests
-        # carry multipart or binary payloads that json.loads would blow up on
-        # (500), and on paths like /v1/files a *successful* parse would be
-        # worse — conversion rewrote the path to /v1/responses and the body to
-        # an empty `input` list, so the client got a bogus 200 instead of an
-        # error. Decline honestly instead.
-        #
-        # Classification happens here because the body is unreadable for
-        # unsupported paths; `source_format` is reused below so the path is
-        # matched exactly once per request.
         path = request.url.path
         try:
+            # Reject unsupported paths before parsing potentially binary request bodies.
             source_format = require_supported(path)
-        except UnsupportedPath:
-            return error(
-                501,
-                f"unsupported path '{path}': this gateway only proxies "
-                "/v1/messages, /v1/responses , /v1/chat/completions "
-                "and /v1/models",
-            )
-
-        raw = "{}"
-        if request.method not in WITH_BODY_METHODS:
-            if working_model is None:
-                return error(400, "request body is Empty")
-        else:
-            raw = await request.body()
-
-        # request body
-        try:
-            data = json.loads(raw)
-        except (json.JSONDecodeError, UnicodeDecodeError):
-            # UnicodeDecodeError: a non-UTF-8 (multipart/binary) body that
-            # json.loads rejects before JSON parsing even starts.
-            return error(400, "request body is not valid JSON")
-        if not isinstance(data, dict):
-            return error(400, "request body must be a JSON object")
-
-        # request model with fallback
-        model = data.get("model") or working_model
-        if model is None or model == "":
-            return error(
-                400,
-                "request body must contain a top-level 'model' string field",
-            )
-        working_model = model
-
-        # mapping endpoint
-        try:
+            data = await _parse_request(request)
+            model = data["model"]
             endpoint = store.router.route(model)
+        except UnsupportedPath:
+            return _error(
+                501, f"unsupported path '{path}': this gateway only proxies "
+                "/v1/messages, /v1/responses , /v1/chat/completions and /v1/models",
+            )
+        except ValueError as exc:
+            return _error(400, str(exc))
         except ModelNotFoundError:
-            return error(404, f"model '{model}' is not configured")
-
-        # request path
-        if store.config.debug_log:
-            qs = ("?" + request.url.query) if request.url.query else ""
-            logger.debug("request: %s %s%s, model: %s",
-                         request.method, path, qs, working_model)
+            return _error(404, f"model '{model}' is not configured")
 
         # final url
         convert_stats = get_convert_stats(path, endpoint.protocol, source_format, endpoint.capabilities)
@@ -732,70 +693,34 @@ def build_app(
         origin_headers = {k.lower(): v for k, v in request.headers.items()}
         headers = _rewrite_headers(origin_headers, endpoint, store.config.api_key)
 
-        # final body
-        body = {}
-        compat = None
         final_protocol = convert_stats.target or convert_stats.source
-        if data:
-            try:
-                compat = for_model(endpoint.capabilities, final_protocol)
-                if compat:
-                    compat.prepare(data, convert_stats.source)
-                body = protocol_convert(convert_stats, data)
-                await _rewrite_body(app, endpoint, body, convert_stats, store.config.extra_body)
-                if compat:
-                    compat.finalize(body, final_protocol)
-                    logger.debug("compatibility=%s structured=%s", endpoint.compatibility,
-                                 compat.output is not None)
-            except (ConversionFailed, ValueError) as exc:
-                return error(400, str(exc))
+        compat = for_model(endpoint.capabilities, final_protocol)
+        try:
+            if compat:
+                compat.prepare(data, convert_stats.source)
+            body = protocol_convert(convert_stats, data)
+            await _rewrite_body(app, endpoint, body, convert_stats, store.config.extra_body)
+            if compat:
+                compat.finalize(body, final_protocol)
+        except (ConversionFailed, ValueError) as exc:
+            return _error(400, str(exc))
 
         if store.config.debug_log:
-            _debug_log_request(origin_headers, headers, json.loads(raw), body)
+            qs = "?" + request.url.query if request.url.query else ""
+            logger.debug("request: %s %s%s, model: %s", request.method, path, qs, model)
+            _debug_log_request(origin_headers, headers, json.loads(await request.body()), body)
 
-        start_time = time.monotonic()
-        try:
-            upstream_client = upstream_client_for(endpoint.socks5_proxy)
-            upstream_resp = await upstream_client.send(
-                upstream_client.build_request(
-                    request.method, upstream_url, headers=headers, content=json.dumps(body).encode(),
-                ),
-                stream=True,
-            )
-        except httpx.HTTPError as exc:
-            logger.error(
-                "upstream request failed for %s %s (model=%s): %s: %s",
-                request.method, upstream_url, working_model,
-                type(exc).__name__, exc,
-            )
-            return error(502, "failed to reach upstream")
-
+        client = upstream_client_for(endpoint.socks5_proxy)
+        upstream = client.build_request(request.method, upstream_url, headers=headers,
+                                        content=json.dumps(body).encode())
         capture = _UsageCapture(
             stats_db=stats_db,
             endpoint=endpoint,
-            start_time=start_time,
-            status=upstream_resp.status_code,
-            decomp=(_decompressor("" if compat else upstream_resp.headers.get("content-encoding", ""))
-                    if stats_db is not None else None),
+            start_time=time.monotonic(),
             client_protocol=convert_stats.source.value,
             upstream_protocol=final_protocol.value,
             reasoning_effort=_reasoning_effort(body),
         )
-
-        resp_headers = {
-            k: v for k, v in upstream_resp.headers.items()
-            if k.lower() not in HOP_BY_HOP_HEADERS
-        }
-        if compat or convert_stats.need_convert():
-            resp_headers.pop("content-encoding", None)
-            resp_headers.pop("content-length", None)
-
-        try:
-            if "text/event-stream" in upstream_resp.headers.get("content-type", ""):
-                return await _sse_response(upstream_resp, resp_headers, capture, convert_stats, compat)
-            return await _buffered_response(upstream_resp, resp_headers, capture, convert_stats, compat)
-        except ValueError as exc:
-            logger.warning("response validation failed model=%s: %s", model, exc)
-            return error(502, str(exc))
+        return await _forward(client, upstream, capture, convert_stats, compat)
 
     return app
