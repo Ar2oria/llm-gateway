@@ -35,20 +35,28 @@ start() {
     echo "already running (pid $(cat "$PID_FILE"))"
     return 1
   fi
-  nohup "$PYTHON" -m gateway -c "$CONFIG" $DEBUG > "$LOG" 2>&1 &
-  echo $! > "$PID_FILE"
+  # Clear stale readiness messages before the background process starts.
+  : > "$LOG" || return 1
+  nohup "$PYTHON" -m gateway -c "$CONFIG" $DEBUG >> "$LOG" 2>&1 &
+  local pid=$!
+  echo "$pid" > "$PID_FILE"
+  # Uvicorn logs application startup before it tries to bind the port.
   for _ in $(seq 1 10); do
-    grep -q "Application startup complete" "$LOG" 2>/dev/null && break
+    kill -0 "$pid" 2>/dev/null || break
+    grep -q "Uvicorn running on" "$LOG" && break
     sleep 0.5
   done
-  if kill -0 "$(cat "$PID_FILE")" 2>/dev/null && grep -q "Application startup complete" "$LOG" 2>/dev/null; then
+  if kill -0 "$pid" 2>/dev/null && grep -q "Uvicorn running on" "$LOG" && [ "$(cat "$PID_FILE")" = "$pid" ]; then
     if [ "$(uname -s)" = "Darwin" ]; then
       nohup "$PYTHON" -m gateway.menubar -c "$CONFIG" > /dev/null 2>&1 &
     fi
-    echo "started (pid $(cat "$PID_FILE"), log $LOG)"
+    echo "started (pid $pid, log $LOG)"
   else
     echo "failed to start; see $LOG"
-    rm -f "$PID_FILE"
+    kill "$pid" 2>/dev/null
+    if [ "$(cat "$PID_FILE" 2>/dev/null)" = "$pid" ]; then
+      rm -f "$PID_FILE"
+    fi
     return 1
   fi
 }
