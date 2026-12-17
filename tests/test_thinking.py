@@ -11,7 +11,7 @@ from gateway.config import EndpointConfig, GatewayConfig
 A = "anthropic_messages"
 
 
-def gateway(model, sent, *, profile=None, reply=None):
+def gateway(model, sent, *, profile=None, reply=None, base_url="https://example.org", protocol=A):
     def handle(request):
         sent.append(json.loads(request.content))
         if reply and len(sent) == 1:
@@ -19,8 +19,8 @@ def gateway(model, sent, *, profile=None, reply=None):
         return httpx.Response(200, json={"type": "message", "id": "msg", "model": model,
             "role": "assistant", "content": [{"type": "text", "text": "OK"}]})
 
-    ep = EndpointConfig("my-alias", "https://example.org", upstream_model=model,
-                        protocol=A, compatibility=profile)
+    ep = EndpointConfig("my-alias", base_url, upstream_model=model,
+                        protocol=protocol, compatibility=profile)
     cfg = GatewayConfig("localhost", 8080, "k", [ep])
     return TestClient(build_app(cfg, client=httpx.AsyncClient(transport=httpx.MockTransport(handle))))
 
@@ -129,11 +129,27 @@ def test_non_claude_messages_provider_with_no_profile():
     assert sent[0]["output_config"] == {"effort": "max"}
 
 
-@pytest.mark.parametrize("model", ["gemini-4-neon", "deepseek-v4.1-flash", "provider/DeepSeek-R1"])
+@pytest.mark.parametrize("limit,expected", [(None, 131072), (20000, 20000)])
+def test_sankuai_deepseek_codex_output_limit(limit, expected):
+    sent = []
+    body = {"model": "my-alias", "input": "hi", "stream": True,
+            "reasoning": {"effort": "max", "summary": "detailed"}}
+    if limit is not None:
+        body["max_output_tokens"] = limit
+    with gateway("deepseek-v4.1-flash", sent, base_url="https://mcli.sankuai.com") as c:
+        assert c.post("/v1/responses", json=body).status_code == 200
+    assert sent[0]["max_tokens"] == expected
+    assert sent[0]["thinking"]["budget_tokens"] == min(16384, expected - 8192)
+    assert sent[0]["output_config"]["effort"] == "max"
+
+
+@pytest.mark.parametrize("model,default_limit", [
+    ("gemini-4-neon", 64000), ("deepseek-v4.1-flash", 131072), ("provider/DeepSeek-R1", 131072),
+])
 @pytest.mark.parametrize("limit,expected_budget", [
     (None, 16384), (4096, 2048), (20000, 11808), (32000, 16384),
 ])
-def test_model_reserves_answer_tokens(model, limit, expected_budget):
+def test_model_reserves_answer_tokens(model, default_limit, limit, expected_budget):
     sent = []
     body = {"model": "my-alias", "input": "hi", "stream": True,
             "reasoning": {"effort": "xhigh", "summary": "detailed"}}
@@ -142,7 +158,7 @@ def test_model_reserves_answer_tokens(model, limit, expected_budget):
     with gateway(model, sent) as c:
         assert c.post("/v1/responses", json=body).status_code == 200
     total = sent[0]["max_tokens"]
-    assert total == (limit or 32000)
+    assert total == (limit or default_limit)
     budget = sent[0]["thinking"]["budget_tokens"]
     assert budget == expected_budget
     assert total - budget >= (2048 if limit == 4096 else 8192)
@@ -202,3 +218,30 @@ def test_neon_buffered_reasoning_only_is_not_success():
         r = c.post("/v1/responses", json={"model": "my-alias", "input": "hi"})
     assert r.json()["status"] == "failed"
     assert "private" not in r.json()["error"]["message"]
+
+
+@pytest.mark.parametrize("path,key", [
+    ("/v1/responses", "max_output_tokens"),
+    ("/v1/chat/completions", "max_completion_tokens"),
+    ("/v1/messages", "max_tokens"),
+])
+@pytest.mark.parametrize("model,expected", [("deepseek/deepseek-v4.1-flash", 131072), ("other", 64000)])
+def test_native_output_limit(path, key, model, expected):
+    sent = []
+    with gateway(model, sent, protocol=None) as c:
+        for extra in ({}, {key: 4096}):
+            c.post(path, json={"model": "my-alias", **extra})
+        if key == "max_completion_tokens":
+            c.post(path, json={"model": "my-alias", "max_tokens": 2048})
+            assert "max_completion_tokens" not in sent[-1]
+    assert sent[0][key] == expected
+    assert sent[1][key] == 4096
+
+
+@pytest.mark.parametrize("model", ["gemini-4-neon", "other"])
+def test_default_max_effort_budget(model):
+    sent = []
+    with gateway(model, sent) as c:
+        c.post("/v1/responses", json={"model": "my-alias", "input": "hi", "reasoning": {"effort": "max"}})
+    assert sent[0]["max_tokens"] == 64000
+    assert sent[0]["thinking"] == {"type": "enabled", "budget_tokens": 32000}

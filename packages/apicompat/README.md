@@ -38,6 +38,7 @@ assert body["output_config"] == {"effort": "max"}
 | `none_mode` | Map explicit `none` to `disabled`, `between_tools` or `adaptive`. The last two use low effort. Omit to forward the effort. |
 | `thinking_budget` | Override manual token budgets by effort. The SDK leaves space for a reply and omits thinking below the 1024-token minimum. |
 | `default_max_tokens` | Fallback total limit for converted Messages requests without an explicit limit (8192). |
+| `default_limit_all_protocols` | Apply `default_max_tokens` in `Conversion.request` to all upstream protocols, including native requests, when the limit is absent. Defaults to false. |
 | `reply_reserve` | Reserve this many tokens for text or tools when computing a manual budget, capped at half the total (default 1). |
 | `fill_native_budget` | With `Conversion`, fill a missing manual budget on native Messages requests. |
 | `flatten_tools` | With `Conversion`, flatten Responses namespaces and restore them on the way back for Responses and Messages upstreams. |

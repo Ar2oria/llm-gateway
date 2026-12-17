@@ -70,7 +70,7 @@ def test_parallel_tool_names_history_and_stream():
 def test_anthropic_round_trip():
     def handler(request):
         body = json.loads(request.content)
-        assert body["thinking"]["budget_tokens"] == 16384
+        assert body["thinking"]["budget_tokens"] == 32000 - 8192
         assert body["tools"][0]["input_schema"]["type"] == "object"
         return httpx.Response(200, json={"type": "message", "id": "msg", "model": "m",
             "role": "assistant", "stop_reason": "tool_use", "content": [

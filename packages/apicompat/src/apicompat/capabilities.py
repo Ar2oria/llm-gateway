@@ -19,6 +19,7 @@ class ModelCapabilities:
     flatten_tools: bool = False
     default_max_tokens: int = 8192
     reply_reserve: int = 1
+    default_limit_all_protocols: bool = False
 
 
 DEFAULT_CAPABILITIES = ModelCapabilities()

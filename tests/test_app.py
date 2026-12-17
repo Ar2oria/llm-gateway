@@ -294,7 +294,7 @@ def test_forwards_openai_request_with_client_auth():
     assert captured["url"] == "https://anthropic.example/v1/chat/completions?x=1"
     assert captured["auth"] == "Bearer client-key"
     assert captured["custom"] == "abc"
-    assert json.loads(captured["body"]) == body
+    assert json.loads(captured["body"]) == {**body, "max_completion_tokens": 64000}
     assert resp.json() == {"choices": [{"message": {"content": "hi"}}]}
 
 
@@ -1741,8 +1741,7 @@ def test_usage_record_captures_protocol_flow_and_final_reasoning_effort(tmp_path
 
 
 def test_converting_request_missing_max_tokens_defaults_and_forwards():
-    """A missing max_tokens defaults to 8192 (sub2api) instead of failing —
-    the upstream still receives a valid Anthropic request."""
+    """Apply the gateway default to converted Messages requests without a limit."""
     captured = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1764,7 +1763,7 @@ def test_converting_request_missing_max_tokens_defaults_and_forwards():
         "messages": [{"role": "user", "content": "hi"}],
     })
     assert resp.status_code == 200
-    assert captured["body"]["max_tokens"] == 8192
+    assert captured["body"]["max_tokens"] == 64000
 
 
 def test_matching_protocol_is_direct_passthrough():
@@ -1787,7 +1786,8 @@ def test_matching_protocol_is_direct_passthrough():
     http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     app = build_app(config, client=http_client)
     client = TestClient(app)
-    body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}]}).encode()
+    body = json.dumps({"model": "m", "messages": [{"role": "user", "content": "hi"}],
+                       "max_completion_tokens": 4096}).encode()
     resp = client.post("/v1/chat/completions", content=body)
     assert resp.status_code == 200
     # Byte-identical passthrough when format matches the pinned protocol.

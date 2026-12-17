@@ -48,8 +48,15 @@ class Conversion:
                 and self.upstream != Protocol.OPENAI_CHAT):
             self._tools.flatten(body)
         if self.client != self.upstream:
-            return convert_request(self.client, self.upstream, body, capabilities=self._caps)
-        if self.client == Protocol.ANTHROPIC_MESSAGES and self._caps.fill_native_budget:
+            body = convert_request(self.client, self.upstream, body, capabilities=self._caps)
+        if self._caps.default_limit_all_protocols:
+            if self.upstream == Protocol.OPENAI_RESPONSES:
+                body.setdefault("max_output_tokens", self._caps.default_max_tokens)
+            elif self.upstream == Protocol.ANTHROPIC_MESSAGES:
+                body.setdefault("max_tokens", self._caps.default_max_tokens)
+            elif "max_tokens" not in body:
+                body.setdefault("max_completion_tokens", self._caps.default_max_tokens)
+        if self.client == self.upstream == Protocol.ANTHROPIC_MESSAGES and self._caps.fill_native_budget:
             fill_thinking_budget(body, self._caps)
         return body
 

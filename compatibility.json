@@ -8,12 +8,17 @@
   },
   "rules": [
     {
-      "match": {"model": "*deepseek*"},
-      "capabilities": {"default_max_tokens": 32000, "reply_reserve": 8192}
+      "match": {"model": "*"},
+      "capabilities": {
+        "default_max_tokens": 64000,
+        "default_limit_all_protocols": true,
+        "thinking_budget": {"max": 32000},
+        "reply_reserve": 8192
+      }
     },
     {
-      "match": {"model": ["gemini-4-neon", "*/gemini-4-neon"]},
-      "capabilities": {"default_max_tokens": 32000, "reply_reserve": 8192}
+      "match": {"model": "*deepseek*"},
+      "capabilities": {"default_max_tokens": 131072, "thinking_budget": {"max": 16384}}
     },
     {
       "match": {"model": ["gpt-[5-9]*", "gpt-[1-9][0-9]*"]},
