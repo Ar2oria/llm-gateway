@@ -1,16 +1,19 @@
-"""Request-local state for structured output."""
+"""Request-local adapters for structured output and Responses summaries."""
 from apicompat import Protocol
 
+from .reasoning import ReasoningSummary, add_summaries
 from .structured import StructuredOutput
 
 
 class ResponseAdapter:
-    def __init__(self):
+    def __init__(self, *, structured: bool = True, mirror: bool = False):
+        self.structured = structured
+        self.reasoning = ReasoningSummary() if mirror else None
         self.output: StructuredOutput | None = None
 
     def prepare(self, body: dict, source: Protocol) -> None:
         """Preserve JSON mode through protocol conversion."""
-        if source != Protocol.OPENAI_RESPONSES:
+        if not self.structured or source != Protocol.OPENAI_RESPONSES:
             return
         # Anthropic conversion preserves json_schema but drops json_object.
         text = body.get("text") or {}
@@ -19,6 +22,8 @@ class ResponseAdapter:
 
     def finalize(self, body: dict, upstream: Protocol) -> None:
         """Adapt the final upstream fields after prompt templates."""
+        if not self.structured:
+            return
         if upstream == Protocol.ANTHROPIC_MESSAGES:
             config_key, prompt_key = "output_config", "system"
         else:
@@ -38,6 +43,8 @@ class ResponseAdapter:
         self.output.append_instructions(body, prompt_key)
 
     def on_response(self, response: dict) -> None:
+        if self.reasoning:
+            add_summaries(response)
         if self.output:
             self.output.read_response(response)
             self.output.validate()

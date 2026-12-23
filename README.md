@@ -147,6 +147,19 @@ file and hot-reloaded — no restart.
 | Per-endpoint statistics | Request details |
 | <img src="docs/images/start2.png" width="420"> | <img src="docs/images/start3.png" width="420"> |
 
+### Codex reasoning summaries
+
+Select the `codex` profile on a Responses-to-Responses route to enable only
+`reasoning_summary`. It mirrors readable upstream `reasoning_text` into summary
+fields and SSE events while preserving the original content and encrypted fields.
+No decryption or additional model call is involved. Enable it only when this text
+may appear in the client's summary UI and history.
+
+Native summaries take priority when present. In a stream the first source wins
+per reasoning item. Explicit `reasoning.summary = "none"` disables the adapter.
+Cross-protocol conversion is unaffected. Tool flattening remains separate.
+The `codex-tools` and `commandcode` profiles retain their existing behavior.
+
 ## Prompt templates
 
 Besides writing a system prompt per model, you can keep prompts as **template

@@ -139,6 +139,17 @@ experimental_bearer_token = "apikey"
 | 单接入点统计 | 请求明细 |
 | <img src="docs/images/start2.png" width="420"> | <img src="docs/images/start3.png" width="420"> |
 
+### Codex 推理摘要兼容
+
+对使用 Responses 直通的模型，在管理页选择兼容模式 `codex`。
+它只开启 `reasoning_summary`，把上游已经返回的可读 `reasoning_text`
+同步到摘要字段和流式摘要事件。原始内容和加密字段保留，不会解密或调用额外模型。
+这会让可读文本也出现在客户端的摘要展示及历史记录中。仅对希望展示这些文本的路由启用。
+
+已有原生摘要时直接使用。流式响应中每个推理项以先开始的来源为准。
+请求显式指定 `reasoning.summary = "none"` 时跳过适配。跨协议转换不受影响。
+工具扁平化仍由 `flatten_tools` 单独控制，`codex-tools` 和 `commandcode` 的行为保持不变。
+
 ## 提示词模板
 
 除了给每个模型手写系统提示词，还可以把提示词做成**模板目录**，在管理界面里一键注入。

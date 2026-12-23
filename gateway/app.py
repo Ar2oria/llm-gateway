@@ -382,7 +382,10 @@ async def _sse_response(
         upstream = upstream_resp.aiter_bytes() if decode else upstream_resp.aiter_raw()
         try:
             async with contextlib.aclosing(upstream_resp):
-                async for chunk in convert_sse_chunks(upstream, convert_stats, on_event):
+                chunks = convert_sse_chunks(upstream, convert_stats, on_event)
+                if compat and compat.reasoning and upstream_resp.is_success:
+                    chunks = compat.reasoning.stream(chunks)
+                async for chunk in chunks:
                     if scanner is not None:
                         scanner.feed(decomp[0](chunk))
                         if capture.ttft_ms is None and scanner.has_content:
@@ -437,7 +440,7 @@ async def _buffered_response(
                        upstream_resp.status_code, capture.endpoint.model,
                        detail.get("type"), detail.get("param"))
     on_response = None
-    if compat and compat.output and upstream_resp.is_success:
+    if compat and (compat.output or compat.reasoning) and upstream_resp.is_success:
         on_response = compat.on_response
     if convert_stats.session.needs_response or on_response:
         content = convert_response_body(content, convert_stats, on_response)
@@ -664,7 +667,7 @@ def build_app(
         headers = _rewrite_headers(origin_headers, endpoint, store.config.api_key)
 
         final_protocol = convert_stats.target
-        compat = for_model(endpoint.capabilities, final_protocol)
+        compat = for_model(endpoint.capabilities, final_protocol, convert_stats.source, data)
         try:
             if compat:
                 compat.prepare(data, convert_stats.source)

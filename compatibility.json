@@ -1,6 +1,7 @@
 {
   "profiles": {
-    "codex-tools": {
+    "codex": {
+      "reasoning_summary": true,
       "flatten_tools": true
     },
     "commandcode": {

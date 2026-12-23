@@ -12,6 +12,7 @@ RULES_PATH = Path(__file__).resolve().parents[2] / "compatibility.json"
 
 @dataclass(frozen=True)
 class Capabilities(ModelCapabilities):
+    reasoning_summary: bool = False
     structured_output: Literal["native", "prompt"] = "native"
 
 
