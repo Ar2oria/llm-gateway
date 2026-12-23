@@ -125,7 +125,7 @@ def test_non_claude_messages_provider_with_no_profile():
     with gateway("deepseek-v4.1-flash", sent) as c:
         c.post("/v1/responses", json={"model": "my-alias", "input": "hi",
                                      "max_output_tokens": 32000, "reasoning": {"effort": "max"}})
-    assert sent[0]["thinking"] == {"type": "enabled", "budget_tokens": 16384}
+    assert sent[0]["thinking"] == {"type": "enabled", "budget_tokens": 32000 - 8192}
     assert sent[0]["output_config"] == {"effort": "max"}
 
 
@@ -139,17 +139,19 @@ def test_sankuai_deepseek_codex_output_limit(limit, expected):
     with gateway("deepseek-v4.1-flash", sent, base_url="https://mcli.sankuai.com") as c:
         assert c.post("/v1/responses", json=body).status_code == 200
     assert sent[0]["max_tokens"] == expected
-    assert sent[0]["thinking"]["budget_tokens"] == min(16384, expected - 8192)
+    assert sent[0]["thinking"]["budget_tokens"] == min(65536, expected - 8192)
     assert sent[0]["output_config"]["effort"] == "max"
 
 
-@pytest.mark.parametrize("model,default_limit", [
-    ("gemini-4-neon", 64000), ("deepseek-v4.1-flash", 131072), ("provider/DeepSeek-R1", 131072),
+@pytest.mark.parametrize("model,default_limit,xhigh_budget", [
+    ("gemini-4-neon", 65536, 16384),
+    ("deepseek-v4.1-flash", 131072, 32768),
+    ("provider/DeepSeek-R1", 131072, 32768),
 ])
-@pytest.mark.parametrize("limit,expected_budget", [
-    (None, 16384), (4096, 2048), (20000, 11808), (32000, 16384),
+@pytest.mark.parametrize("limit,reserve", [
+    (None, 8192), (4096, 2048), (20000, 8192), (32000, 8192),
 ])
-def test_model_reserves_answer_tokens(model, default_limit, limit, expected_budget):
+def test_model_reserves_answer_tokens(model, default_limit, xhigh_budget, limit, reserve):
     sent = []
     body = {"model": "my-alias", "input": "hi", "stream": True,
             "reasoning": {"effort": "xhigh", "summary": "detailed"}}
@@ -160,8 +162,8 @@ def test_model_reserves_answer_tokens(model, default_limit, limit, expected_budg
     total = sent[0]["max_tokens"]
     assert total == (limit or default_limit)
     budget = sent[0]["thinking"]["budget_tokens"]
-    assert budget == expected_budget
-    assert total - budget >= (2048 if limit == 4096 else 8192)
+    assert budget == min(xhigh_budget, total - reserve)
+    assert total - budget >= reserve
 
 
 @pytest.mark.parametrize("ending", ["inline", "missing_stop", "empty", "max_tokens", "disconnect", "eof"])
@@ -225,7 +227,7 @@ def test_neon_buffered_reasoning_only_is_not_success():
     ("/v1/chat/completions", "max_completion_tokens"),
     ("/v1/messages", "max_tokens"),
 ])
-@pytest.mark.parametrize("model,expected", [("deepseek/deepseek-v4.1-flash", 131072), ("other", 64000)])
+@pytest.mark.parametrize("model,expected", [("deepseek/deepseek-v4.1-flash", 131072), ("other", 65536)])
 def test_native_output_limit(path, key, model, expected):
     sent = []
     with gateway(model, sent, protocol=None) as c:
@@ -243,5 +245,5 @@ def test_default_max_effort_budget(model):
     sent = []
     with gateway(model, sent) as c:
         c.post("/v1/responses", json={"model": "my-alias", "input": "hi", "reasoning": {"effort": "max"}})
-    assert sent[0]["max_tokens"] == 64000
-    assert sent[0]["thinking"] == {"type": "enabled", "budget_tokens": 32000}
+    assert sent[0]["max_tokens"] == 65536
+    assert sent[0]["thinking"] == {"type": "enabled", "budget_tokens": 32768}

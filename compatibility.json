@@ -1,5 +1,8 @@
 {
   "profiles": {
+    "codex-tools": {
+      "flatten_tools": true
+    },
     "commandcode": {
       "flatten_tools": true,
       "fill_native_budget": true,
@@ -19,7 +22,7 @@
       "match": {"model": "*deepseek*"},
       "capabilities": {
         "default_max_tokens": 131072,
-        "thinking_budget": {"low": 16384, "high": 32768, "xhigh": 32768, "max": 65536}
+        "thinking_budget": {"low": 8192, "medium":16384, "high": 32768, "xhigh": 32768, "max": 65536}
       }
     },
     {

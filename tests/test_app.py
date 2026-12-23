@@ -294,7 +294,7 @@ def test_forwards_openai_request_with_client_auth():
     assert captured["url"] == "https://anthropic.example/v1/chat/completions?x=1"
     assert captured["auth"] == "Bearer client-key"
     assert captured["custom"] == "abc"
-    assert json.loads(captured["body"]) == {**body, "max_completion_tokens": 64000}
+    assert json.loads(captured["body"]) == {**body, "max_completion_tokens": 65536}
     assert resp.json() == {"choices": [{"message": {"content": "hi"}}]}
 
 
@@ -1763,7 +1763,7 @@ def test_converting_request_missing_max_tokens_defaults_and_forwards():
         "messages": [{"role": "user", "content": "hi"}],
     })
     assert resp.status_code == 200
-    assert captured["body"]["max_tokens"] == 64000
+    assert captured["body"]["max_tokens"] == 65536
 
 
 def test_matching_protocol_is_direct_passthrough():
