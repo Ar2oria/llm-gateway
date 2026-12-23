@@ -1,7 +1,7 @@
 """Translate reasoning effort into Anthropic Messages fields."""
 from .capabilities import DEFAULT_CAPABILITIES, ModelCapabilities
 
-DEFAULT_BUDGET = {"medium": 4096, "high": 8192, "xhigh": 16384, "max": 16384}
+DEFAULT_BUDGET = {"medium": 4096, "high": 8192, "xhigh": 16384, "max": 32768}
 
 
 def encode_thinking(body: dict, effort: str, caps: ModelCapabilities) -> None:
