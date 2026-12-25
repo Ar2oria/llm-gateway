@@ -68,4 +68,8 @@ const { keepIfListed } = new Function(m[1] + "\nreturn { keepIfListed };")();
 eq("keep model when still listed", keepIfListed("m1", ["m1", "m2"]), "m1");
 eq("clear model when not listed", keepIfListed("m1", ["m2"]), "");
 eq("empty list clears any model", keepIfListed("m1", []), "");
+
+const filters = {baseUrl:"https://example.test", model:"", from:"f", to:"t", models:["a/b,c", "d"]};
+eq("multiple model names survive refresh", decodeRequestsState(encodeRequestsState(filters)), filters);
+if (failed) process.exit(1);
 eq("no current model stays empty", keepIfListed("", ["m1"]), "");

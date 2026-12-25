@@ -1,0 +1,126 @@
+// Exercise the pure transformations shipped in the dashboard.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const js = readFileSync(new URL("../gateway/static/dashboard.js", import.meta.url), "utf8");
+const source = js.split("// USAGE-START")[1].split("// USAGE-END")[0];
+const {
+  summarize,
+  groupUsage,
+  chartBuckets,
+  endpointLabel,
+  flowSeries,
+  nextFlowDimension,
+  flowLayout,
+  terrainSlice,
+  blendFlow,
+} = new Function(
+  source +
+    "\nreturn {summarize, groupUsage, chartBuckets, endpointLabel, flowSeries, nextFlowDimension, flowLayout, terrainSlice, blendFlow}",
+)();
+const base = {
+  base_url: "https://old.test",
+  model: "__proto__",
+  bucket: "2026-10-12T01:00",
+  input: 10,
+  cache_read: 5,
+  cache_write: 5,
+  output: 12,
+  cost: 0.25,
+  calls: 3,
+  pending: 0,
+};
+const other = {
+  ...base,
+  base_url: "https://now.test",
+  bucket: "2026-10-12T01:01",
+  input: 0,
+  cache_read: 10,
+  cache_write: 0,
+  output: 1,
+  calls: 1,
+  pending: 1,
+  cost: 0,
+};
+const rows = [base, other];
+assert.equal(summarize(rows).hit, 0.5);
+assert.equal(summarize(rows).tokens, 43);
+assert.equal(summarize(rows).pending, 1);
+assert.equal(summarize([]).hit, null);
+const points = groupUsage(rows, "base_url", ["https://new.test"]);
+assert.equal(points.length, 3);
+assert.equal(points[0].name, base.base_url);
+assert.equal(points[2].calls, 0);
+assert.equal(groupUsage(rows, "model")[0].calls, 4);
+assert.equal(groupUsage(rows, "model")[0].cost, 0.25);
+assert.equal(chartBuckets(rows, "minute").length, 2);
+assert.equal(chartBuckets([base, base], "minute")[0].calls, 6);
+assert.equal(chartBuckets([], "day").length, 0);
+const sparse = chartBuckets([base, { ...other, bucket: "2026-10-12T11:00" }], "minute");
+assert.ok(sparse.length > 2 && sparse.length <= 121);
+assert.equal(sparse[1].calls, 0);
+assert.equal(sparse[1].hit, null);
+assert.equal(sparse.at(-1).calls, 1);
+assert.equal(
+  chartBuckets(
+    [
+      { ...base, bucket: "2026-10-01" },
+      { ...other, bucket: "2026-10-04" },
+    ],
+    "day",
+  ).length,
+  4,
+);
+assert.equal(endpointLabel("https://example.com:8081/v1"), "example.com:8081/v1");
+const flow = flowSeries(rows, "minute", "parts");
+assert.equal(flow.tracks.length, 4);
+assert.equal(
+  flow.tracks.reduce((s, t) => s + t.total, 0),
+  43,
+);
+assert.equal(flow.tracks.find((t) => t.name === "缓存读").total, 15);
+assert.equal(flow.buckets.length, 1);
+assert.deepEqual(flowSeries([], "hour", "model").tracks, []);
+const multi = Array.from({ length: 7 }, (_, i) => ({ ...base, model: "m/" + i, output: i }));
+const byModel = flowSeries(multi, "hour", "model");
+assert.equal(byModel.tracks.length, 4);
+assert.equal(byModel.tracks[3].name, "其他模型");
+assert.equal(
+  byModel.tracks.reduce((s, t) => s + t.total, 0),
+  summarize(multi).tokens,
+);
+const byEndpoint = flowSeries([base, { ...other, bucket: "2026-10-12T02:00" }], "minute", "base_url");
+assert.equal(byEndpoint.buckets.length, 5);
+assert.equal(byEndpoint.tracks[0].values[1], 0);
+assert.deepEqual(byEndpoint.tracks[1].values, [0, 0, 0, 0, 11]);
+assert.equal(nextFlowDimension("base_url"), "model");
+assert.equal(nextFlowDimension("model"), "parts");
+assert.equal(nextFlowDimension("parts"), "base_url");
+const one = flowLayout(flowSeries(rows, "minute", "model").tracks);
+const four = flowLayout(flow.tracks);
+const half = blendFlow(one, four, 0.5);
+// One projection for both edges, each crest and the front time axis.
+for (const layout of [one, four, half]) {
+  const far = terrainSlice(layout[0], 0);
+  const near = terrainSlice(layout.at(-1), 1);
+  assert.equal(far.y, 94);
+  assert.equal(near.y, 262);
+  assert.ok(far.x > near.x && far.width < near.width);
+  for (const [i, row] of layout.entries()) {
+    const back = terrainSlice(row, 0);
+    const top = terrainSlice(row, 0.25);
+    const front = terrainSlice(row, 1);
+    assert.ok(back.y < top.y && top.y < front.y);
+    assert.equal(back.scale, 0);
+    assert.equal(top.scale, 1);
+    assert.equal(front.scale, 0);
+    if (i) assert.deepEqual(back, terrainSlice(layout[i - 1], 1));
+  }
+}
+assert.equal(half.length, 4);
+assert.equal(half[0].y, (one[0].y + four[0].y) / 2);
+assert.equal(half[1].opacity, 0.5);
+assert.equal(half[1].levels[0], four[1].levels[0] / 2);
+assert.deepEqual(blendFlow(half, one, 0), half);
+assert.deepEqual(blendFlow(half, one, 1), one);
+assert.deepEqual(flowLayout([]), []);
+console.log("Dashboard usage tests passed");

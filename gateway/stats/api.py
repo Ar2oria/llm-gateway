@@ -43,7 +43,7 @@ def _parse_datetime(value: str) -> datetime.datetime:
 def _day_range(date_str: str) -> tuple[int, int]:
     day = _parse_datetime(date_str)
     start = day.replace(hour=0, minute=0, second=0, microsecond=0)
-    return int(start.timestamp()), int(start.timestamp()) + 86400
+    return int(start.timestamp()), int((start + datetime.timedelta(days=1)).timestamp())
 
 
 def _range(from_str: str, to_str: str) -> tuple[int, int]:
@@ -57,6 +57,30 @@ def _range(from_str: str, to_str: str) -> tuple[int, int]:
 
 
 def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
+    @app.get("/admin/api/stats/overview")
+    def stats_overview(from_: str | None = Query(None, alias="from"),
+                       to: str | None = None) -> Response:
+        if db is None:
+            return _error(503, STATS_DISABLED_MESSAGE)
+        if not from_ or not to:
+            return _error(400, "from and to are required")
+        try:
+            start = datetime.datetime.strptime(from_, DATE_FMT)
+            end = datetime.datetime.strptime(to, DATE_FMT) + datetime.timedelta(days=1)
+            span = end - start
+            if span.days < 1:
+                return _error(400, "to must not precede from")
+            # Match elapsed local time when the selected period includes today.
+            now = datetime.datetime.now()
+            cutoff = now if start <= now < end else end
+            begin, stop, prior, prior_stop = (
+                int(d.timestamp()) for d in (start, end, start - span, cutoff - span)
+            )
+        except (ValueError, OverflowError, OSError):
+            return _error(400, "invalid date range")
+        granularity = "minute" if span.days <= 2 else "hour" if span.days <= 7 else "day"
+        return _json_response(db.overview(begin, stop, granularity, prior, prior_stop))
+
     @app.api_route("/admin/api/stats/day", methods=["GET"])
     async def stats_day(date: str | None = None) -> Response:
         if db is None:
@@ -84,7 +108,7 @@ def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
         })
 
     @app.api_route("/admin/api/stats/model-tps", methods=["GET"])
-    async def model_tps(date: str | None = None) -> Response:
+    async def model_tps(date: str | None = None, base_url: str | None = None) -> Response:
         if db is None:
             return _error(503, STATS_DISABLED_MESSAGE)
         if not date:
@@ -93,7 +117,7 @@ def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
             start, end = _day_range(date)
         except ValueError as exc:
             return _error(400, str(exc))
-        return _json_response(db.model_tps(start, end))
+        return _json_response(db.model_tps(start, end, base_url=base_url))
 
     @app.api_route("/admin/api/stats/endpoints", methods=["GET"])
     async def stats_endpoints(date: str | None = None,
@@ -101,11 +125,14 @@ def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
                               to: str | None = Query(None, alias="to"),
                               base_url: str | None = None,
                               models: str | None = None,
+                              model: list[str] | None = Query(None),
                               granularity: str = "minute") -> Response:
         if db is None:
             return _error(503, STATS_DISABLED_MESSAGE)
         if not base_url:
             return _error(400, "base_url query parameter is required")
+        # Repeated model= fields preserve commas in ids. Keep the older CSV API.
+        model_list = model or ([m for m in models.split(",") if m] if models else None)
         if from_ and to:
             # Time-range mode: return per-bucket time-series data.
             try:
@@ -114,7 +141,6 @@ def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
                 return _error(400, str(exc))
             if granularity not in ("minute", "hour", "day"):
                 return _error(400, "granularity must be minute, hour, or day")
-            model_list = [m for m in models.split(",") if m] if models else None
             minutes = db.timeseries(start, end, base_url, model_list, granularity)
             totals = db.endpoint_models(start, end, base_url, model_list)
             token_totals = db.token_totals(start, end, base_url, model_list)
@@ -140,7 +166,6 @@ def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
             start, end = _day_range(date)
         except ValueError as exc:
             return _error(400, str(exc))
-        model_list = [m for m in models.split(",") if m] if models else None
         rows = db.endpoint_models(start, end, base_url, model_list)
         return _json_response({
             "base_url": base_url,
@@ -156,6 +181,7 @@ def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
                              to: str | None = Query(None, alias="to"),
                              base_url: str | None = None,
                              model: str | None = None,
+                             models: list[str] | None = Query(None),
                              limit: int = 50, offset: int = 0) -> Response:
         if db is None:
             return _error(503, STATS_DISABLED_MESSAGE)
@@ -171,6 +197,6 @@ def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
             return _error(400, "limit must be between 1 and 200")
         if offset < 0:
             return _error(400, "offset must be non-negative")
-        items, total = db.list_requests(start, end, base_url, model, limit, offset)
-        totals = db.token_totals(start, end, base_url, model=model)
+        items, total = db.list_requests(start, end, base_url, model, limit, offset, models)
+        totals = db.token_totals(start, end, base_url, model=model, models=models)
         return _json_response({"total": total, "items": items, "totals": totals})

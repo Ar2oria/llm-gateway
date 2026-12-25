@@ -261,3 +261,74 @@ def test_requests_includes_filter_scoped_totals(tmp_path):
     # model 过滤后口径跟随
     data3 = client.get(url + "&model=gpt-4o").json()
     assert data3["totals"]["input"] == 10
+
+
+def test_overview_groups_usage_by_local_time_endpoint_and_model(tmp_path):
+    client, db, worker = make_client(tmp_path)
+    day, start = _today_range()
+    _seed(db, start, ts_offset=-86400)
+    _seed(db, start, ts_offset=1)
+    _seed(db, start, ts_offset=7, status=502)
+    worker.process_pending()
+    _seed(db, start, ts_offset=9, base_url="https://old.example", model="a/b,c")
+    _seed(db, start, ts_offset=65)
+    _seed(db, start, ts_offset=86400)
+    data = client.get(f"/admin/api/stats/overview?from={day}&to={day}").json()
+    assert data["previous_calls"] == 1
+    assert data["granularity"] == "minute"
+    assert len(data["rows"]) == 3
+    first = next(row for row in data["rows"] if row["calls"] == 2)
+    assert first["bucket"] == day + "T00:00"
+    assert first["input"] == 20 and first["cache_read"] == 4
+    assert first["cache_write"] == 2 and first["output"] == 10
+    assert first["cost"] > 0 and first["pending"] == 0
+    old = next(row for row in data["rows"] if row["model"] == "a/b,c")
+    assert old["base_url"] == "https://old.example"
+    assert old["pending"] == 1 and old["cost"] == 0
+    assert data["rows"][-1]["bucket"] == day + "T00:01"
+    earlier = (datetime.date.today() - datetime.timedelta(days=20)).isoformat()
+    daily = client.get(f"/admin/api/stats/overview?from={earlier}&to={day}").json()
+    assert daily["granularity"] == "day"
+    assert sum(row["calls"] for row in daily["rows"] if row["bucket"] == day) == 4
+
+
+def test_overview_errors_and_no_data(tmp_path):
+    client, _, _ = make_client(tmp_path)
+    path = "/admin/api/stats/overview"
+    assert client.get(path).status_code == 400
+    assert client.get(path + "?from=bad&to=2026-01-02").status_code == 400
+    assert client.get(path + "?from=2026-01-02&to=2026-01-01").status_code == 400
+    assert client.get(path + "?from=2026-01-01&to=2026-01-01").json()["rows"] == []
+    assert TestClient(build_app(make_config())).get(path).status_code == 503
+
+
+def test_request_multiple_models_and_endpoint_tps(tmp_path):
+    client, db, worker = make_client(tmp_path)
+    day, start = _today_range()
+    for n in range(5):
+        _seed(db, start, duration_ms=2000, ttft_ms=1000, ts_offset=n)
+    _seed(db, start, duration_ms=2000, ttft_ms=100, base_url="https://other.example")
+    _seed(db, start, model="a/b,c")
+    _seed(db, start, model="excluded")
+    worker.process_pending()
+    filters = {"base_url": "https://upstream.example"}
+    data = client.get("/admin/api/requests", params={
+        **filters, "from": day, "to": day, "models": ["gpt-4o", "a/b,c"], "limit": 1,
+    }).json()
+    assert data["total"] == 6 and len(data["items"]) == 1
+    assert data["totals"]["input"] == 60 and data["totals"]["cost"] > 0
+    tps = client.get("/admin/api/stats/model-tps", params={**filters, "date": day}).json()
+    assert tps[0]["avg_ttft_ms"] == 1000
+
+
+def test_card_filters_do_not_split_model_names(tmp_path):
+    client, db, _ = make_client(tmp_path)
+    day, start = _today_range()
+    for model in ("a/b,c", "a/b", "c", "d"):
+        _seed(db, start, model=model)
+    params = {"base_url": "https://upstream.example", "from": day, "to": day}
+    path = "/admin/api/stats/endpoints"
+    data = client.get(path, params={**params, "model": ["a/b,c", "d"]}).json()
+    assert set(data["models"]) == {"a/b,c", "d"}
+    legacy = client.get(path, params={**params, "models": "a/b,c"}).json()
+    assert set(legacy["models"]) == {"a/b", "c"}

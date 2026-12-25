@@ -60,6 +60,40 @@ def test_admin_page_served(tmp_path):
     assert "接入点管理" in resp.text
 
 
+def test_admin_dashboard_assets(tmp_path):
+    client, _ = make_app(tmp_path)
+    html = client.get("/admin").text
+    for asset in ("admin.css", "scene.js", "dashboard.js"):
+        path = "/static/" + asset
+        assert path in html
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["content-type"].startswith(
+            "text/css" if asset.endswith("css") else "application/javascript")
+    assert "接入点用量" in html and "详细统计" in html
+    assert "/admin/api/stats/overview" in client.get("/static/dashboard.js").text
+
+
+def test_home_has_one_layout_and_independent_theme(tmp_path):
+    client, _ = make_app(tmp_path)
+    html = client.get("/admin").text
+    dashboard = client.get("/static/dashboard.js").text
+    scene = client.get("/static/scene.js").text
+    css = client.get("/static/admin.css").text
+    assert 'id="scene-select"' not in html
+    assert '<button id="theme"' in html and '<select id="theme"' not in html
+    assert 'onclick="changeTheme()"' in html
+    for symbol, label in [("moon", "深色"), ("sun", "浅色"), ("screen", "跟随系统")]:
+        assert f'icon: "{symbol}", label: "{label}"' in dashboard
+    assert "sceneMode" not in dashboard
+    assert "data-world-id" not in scene and "dataset.world" not in scene
+    assert "data-world" not in css and "data-plan" not in css
+    assert "orbitTools" not in scene and "orbitTools" not in css
+    assert "body.has-scene #topbar" not in css
+    assert "const refreshWaves = mountWaveBackground()" in scene
+    assert 'usageChart(overview.rows, "trend")' in dashboard
+
+
 def test_admin_page_has_copy_curl_wiring(tmp_path):
     # 模型页「复制curl」按钮与协议选择弹窗的接线（纯函数由 tests/curl_test.mjs 覆盖）
     client, _ = make_app(tmp_path)
@@ -68,8 +102,10 @@ def test_admin_page_has_copy_curl_wiring(tmp_path):
     assert "copyModelCurl" in html
     assert "showProtocolPicker" in html
     assert "/admin/api/server" in html
-    # 模型页不再渲染「编辑」按钮（编辑入口保留在接入点卡片展开视图）
-    assert 'actionBtn("编辑", () => openModelModal(baseUrl, model))' not in html
+    # 统一配置页的模型表和分组视图都可以编辑、复制 curl。
+    assert 'openModelModal(baseUrl, model)' in html
+    assert 'copyModelCurl(model)' in html
+    assert 'copyModelCurl(m)' in html
     assert 'actionBtn("编辑", () => openModelModal(ep.base_url, m))' in html
 
 
@@ -982,6 +1018,7 @@ def test_admin_page_script_is_valid_js(tmp_path):
     html = client.get("/admin").text
     scripts = re.findall(r"<script>([\s\S]*?)</script>", html)
     assert scripts, "no inline script found in admin.html"
+    scripts.extend(client.get("/static/" + asset).text for asset in ("dashboard.js", "scene.js"))
     with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as fh:
         fh.write("\n".join(scripts))
         path = fh.name
@@ -999,6 +1036,18 @@ def test_admin_page_persists_requests_filters(tmp_path):
     assert "decodeRequestsState" in html
     assert "restoreRequestsState()" in html
     assert "persistRequestsState()" in html
+
+
+def test_request_and_model_details_share_searchable_model_filter(tmp_path):
+    client, _ = make_app(tmp_path)
+    html = client.get("/admin").text
+    dashboard = client.get("/static/dashboard.js").text
+    assert 'modelDropdown(names, "req-model")' in html
+    assert 'bindModelDropdown(scope.querySelector("#req-model")' in html
+    assert 'modelDropdown(names)' in dashboard
+    assert 'type="search" class="filter-search"' in dashboard
+    assert 'type="checkbox"' in dashboard
+    assert "filter-pill" not in html
 
 
 def _prompts_dir(tmp_path, hook_body=None):

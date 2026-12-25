@@ -84,6 +84,18 @@ def register_admin_routes(app: FastAPI, store: ConfigStore,
     async def chart_js() -> FileResponse:
         return FileResponse(CHART_JS, media_type="application/javascript")
 
+    @app.get("/static/admin.css")
+    async def admin_css() -> FileResponse:
+        return FileResponse(STATIC_DIR / "admin.css", media_type="text/css")
+
+    @app.get("/static/scene.js")
+    async def scene_js() -> FileResponse:
+        return FileResponse(STATIC_DIR / "scene.js", media_type="application/javascript")
+
+    @app.get("/static/dashboard.js")
+    async def dashboard_js() -> FileResponse:
+        return FileResponse(STATIC_DIR / "dashboard.js", media_type="application/javascript")
+
     @app.api_route("/admin/api/server", methods=["GET"])
     async def server_info() -> Response:
         # api_key is the sentinel, not a secret upstream key — the admin UI

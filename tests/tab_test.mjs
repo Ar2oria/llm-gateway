@@ -26,6 +26,9 @@ eq("#endpoints", tabFromHash("#endpoints"), "endpoints");
 eq("#models", tabFromHash("#models"), "models");
 eq("#stats", tabFromHash("#stats"), "stats");
 eq("#requests (drill-in view)", tabFromHash("#requests"), "requests");
+eq("#overview", tabFromHash("#overview"), "overview");
+eq("#usage", tabFromHash("#usage"), "usage");
+eq("#detail", tabFromHash("#detail"), "detail");
 
 // absent / unknown / garbage -> default tab, never a crash
 eq("no hash -> endpoints", tabFromHash(""), "endpoints");

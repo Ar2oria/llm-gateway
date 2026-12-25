@@ -110,6 +110,29 @@ class StatsDb:
                                (cost, request_id))
             self._conn.commit()
 
+    def overview(self, start_ts: int, end_ts: int, granularity: str,
+                 previous_start: int, previous_end: int) -> dict:
+        """Group recorded usage, including models no longer present in config."""
+        fmt = {"minute": "%Y-%m-%dT%H:%M", "hour": "%Y-%m-%dT%H:00",
+               "day": "%Y-%m-%d"}[granularity]
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT strftime(?, ts, 'unixepoch', 'localtime') AS bucket,"
+                " base_url, model, COUNT(*), SUM(input_tokens), SUM(cache_read_tokens),"
+                " SUM(cache_write_tokens), SUM(output_tokens), COALESCE(SUM(cost_usd), 0),"
+                " COUNT(*) - COUNT(cost_usd) FROM requests WHERE ts >= ? AND ts < ?"
+                " GROUP BY bucket, base_url, model ORDER BY bucket, base_url, model",
+                (fmt, start_ts, end_ts),
+            ).fetchall()
+            previous = self._conn.execute(
+                "SELECT COUNT(*) FROM requests WHERE ts >= ? AND ts < ?",
+                (previous_start, previous_end),
+            ).fetchone()[0]
+        keys = ("bucket", "base_url", "model", "calls", "input", "cache_read",
+                "cache_write", "output", "cost", "pending")
+        return {"granularity": granularity, "previous_calls": previous,
+                "rows": [dict(zip(keys, row, strict=True)) for row in rows]}
+
     def day_minutes(self, start_ts: int, end_ts: int) -> list[dict]:
         """Per-minute buckets in [start_ts, end_ts): [{ts, model, input,
         cache_read, cache_write, output, cost}]."""
@@ -159,7 +182,8 @@ class StatsDb:
         with self._lock:
             r = self._conn.execute(
                 "SELECT SUM(input_tokens), SUM(cache_read_tokens),"
-                " SUM(cache_write_tokens), SUM(output_tokens)"
+                " SUM(cache_write_tokens), SUM(output_tokens),"
+                " COALESCE(SUM(cost_usd), 0), COUNT(*) - COUNT(cost_usd)"
                 f" FROM requests WHERE ts >= ? AND ts < ?{clause}",
                 args,
             ).fetchone()
@@ -173,6 +197,8 @@ class StatsDb:
             "cache_read": cache_read,
             "cache_write": cache_write,
             "output": output,
+            "cost": round(r[4], 6),
+            "pending": r[5],
             "cache_hit_rate": round(cache_read / prompt_side, 4) if prompt_side else 0.0,
         }
 
@@ -236,7 +262,8 @@ class StatsDb:
         ]
 
     def list_requests(self, start_ts: int, end_ts: int, base_url: str | None,
-                      model: str | None, limit: int, offset: int) -> tuple[list[dict], int]:
+                      model: str | None, limit: int, offset: int,
+                      models: list[str] | None = None) -> tuple[list[dict], int]:
         where = "ts >= ? AND ts < ?"
         args: list = [start_ts, end_ts]
         if base_url:
@@ -245,6 +272,9 @@ class StatsDb:
         if model:
             where += " AND model = ?"
             args.append(model)
+        if models:
+            where += f" AND model IN ({','.join('?' * len(models))})"
+            args.extend(models)
         with self._lock:
             total = self._conn.execute(
                 f"SELECT COUNT(*) FROM requests WHERE {where}", args
@@ -265,7 +295,8 @@ class StatsDb:
             for r in rows
         ], total
 
-    def model_tps(self, start_ts: int, end_ts: int, samples: int = 5) -> list[dict]:
+    def model_tps(self, start_ts: int, end_ts: int, samples: int = 5,
+                  base_url: str | None = None) -> list[dict]:
         """Average decode tokens/second over each model's last `samples` requests
         (within [start_ts, end_ts)). Decode TPS = output / (duration - ttft) —
         excluding time-to-first-token so short responses aren't skewed by TTFT.
@@ -282,11 +313,12 @@ class StatsDb:
                 "  SELECT model, output_tokens, duration_ms, ttft_ms,"
                 "         ROW_NUMBER() OVER (PARTITION BY model ORDER BY id DESC) AS rn"
                 "  FROM requests"
-                "  WHERE ts >= ? AND ts < ? AND status = 200 AND output_tokens > 0"
+                "  WHERE ts >= ? AND ts < ? AND (? IS NULL OR base_url = ?)"
+                "    AND status = 200 AND output_tokens > 0"
                 "    AND duration_ms IS NOT NULL AND duration_ms > 0"
                 "    AND duration_ms >= output_tokens"
                 ") WHERE rn <= ?",
-                (start_ts, end_ts, samples),
+                (start_ts, end_ts, base_url, base_url, samples),
             ).fetchall()
         by_model: dict[str, list[tuple[float, int | None]]] = {}
         for model, out_tokens, duration_ms, ttft_ms in rows:

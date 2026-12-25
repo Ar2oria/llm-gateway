@@ -1,45 +1,20 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-dark="true">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>接入点管理 - llm-gateway</title>
+<title>LLM Gateway · 接入点管理</title>
+<link rel="stylesheet" href="/static/admin.css">
 <style>
-  :root {
-    --bg: #f5f6f8; --card: #fff; --border: #e0e2e6; --text: #24292f;
-    --muted: #6b7280; --accent: #2563eb; --danger: #dc2626; --radius: 8px;
-  }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
-  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; background: var(--card); border-bottom: 1px solid var(--border); }
-  header h1 { font-size: 18px; margin: 0; }
-  header .sub { color: var(--muted); font-size: 12px; flex: 1; }
-  button { cursor: pointer; border: 1px solid var(--border); background: var(--card); border-radius: var(--radius); padding: 6px 12px; font-size: 13px; white-space: nowrap; }
-  button:hover { border-color: var(--accent); color: var(--accent); }
-  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
-  button.primary:hover { opacity: .9; color: #fff; }
-  button.danger { color: var(--danger); }
-  button.danger:hover { border-color: var(--danger); }
-  .badge { background: #eef2ff; color: var(--accent); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
-  .badge.news { background: #fef2f2; color: var(--danger); border: 1px solid #fecaca; }
+  .badge.news { background: color-mix(in srgb,var(--danger) 10%,transparent); color: var(--danger); border: 1px solid var(--danger); }
   .pick-new-col { flex: 0 0 34px; display: flex; justify-content: center; align-self: center; }
-  .pick-new { background: #fef2f2; color: var(--danger); border-radius: 999px; padding: 1px 8px; font-size: 11px; white-space: nowrap; }
-  #endpoint-list { max-width: 960px; margin: 24px auto; padding: 0 16px; display: flex; flex-direction: column; gap: 12px; }
-  .tabs { display: flex; gap: 8px; }
-  .tab { padding: 6px 18px; border-radius: 999px; }
-  .tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
-  #list-content { display: flex; flex-direction: column; gap: 12px; }
-  #list-content table tbody tr:nth-child(even) { background: #fafbfc; }
-  #list-content table tbody tr.selected { background: #e0e7ff; box-shadow: inset 3px 0 0 var(--accent); }
+  .pick-new { background: color-mix(in srgb,var(--danger) 10%,transparent); color: var(--danger); border-radius: 999px; padding: 1px 8px; font-size: 11px; white-space: nowrap; }
   .endpoint { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); }
   .endpoint-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; cursor: pointer; }
   .endpoint-head .chevron { color: var(--muted); width: 14px; }
   .endpoint-head .url { font-weight: 600; flex: 1; word-break: break-all; }
   .actions { display: flex; gap: 8px; }
   .endpoint-body { border-top: 1px solid var(--border); padding: 12px 16px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 500; }
   td.code { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
   .empty { color: var(--muted); padding: 8px; }
   .modal-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.35); display: none; align-items: center; justify-content: center; z-index: 10; }
@@ -76,7 +51,7 @@
   .prompt-tag {
     display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
     white-space: nowrap; padding: 4px 12px; border-radius: 999px; font-size: 12px;
-    font-weight: 600; color: var(--accent); background: #eef2ff; border: 1px solid #c7d2fe;
+    font-weight: 600; color: var(--accent); background: var(--tint); border: 1px solid var(--border);
   }
   .prompt-injected-hint { font-size: 12px; color: var(--muted); }
   .kv-row { display: flex; gap: 8px; margin-bottom: 6px; }
@@ -107,17 +82,15 @@
   .card-sums { display: flex; gap: 24px; margin: 10px 0 6px; font-size: 13px; }
   .card-sums b { color: var(--accent); }
   .requests-filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
-  .requests-filters select, .requests-filters input { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+  .requests-filters select, .req-time-group input { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
   .requests-filters select { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .req-time-group { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
   .requests-totals-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
-  .requests-totals-row .req-query-btn { margin-left: auto; margin-right: 24px; }
   #requests-table-wrap { overflow-x: auto; }
   #requests-table-wrap table { min-width: 1120px; }
   #requests-table-wrap .protocol-cell { white-space: nowrap; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
   #list-content th.sortable { cursor: pointer; user-select: none; }
   #list-content th.sortable:hover { color: var(--accent); }
-  .requests-pager { display: flex; gap: 8px; align-items: center; justify-content: flex-end; margin-top: 10px; font-size: 13px; color: var(--muted); }
   .pick-toolbar { display: flex; align-items: center; gap: 12px; position: sticky; top: 0; background: var(--card); padding: 6px 6px 8px; border-bottom: 1px solid var(--border); z-index: 1; font-size: 13px; color: var(--muted); }
   .pick-toolbar.has-news { padding-left: 48px; }
   .pick-head { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); padding: 4px 6px 2px; }
@@ -127,10 +100,10 @@
   .pick-ck { width: 16px; height: 16px; flex: 0 0 auto; }
   .pick-list { display: flex; flex-direction: column; gap: 4px; margin-top: 8px; }
   .pick-row { display: flex; gap: 8px; align-items: center; padding: 3px 6px; border-radius: 6px; }
-  .pick-row.dup { background: #fef2f2; }
-  .pick-row.dup .pick-name { color: var(--danger); border-color: #fecaca; }
-  .pick-row.free { background: #f0fdf4; }
-  .pick-row.free .pick-name { color: #16a34a; border-color: #bbf7d0; }
+  .pick-row.dup { background: color-mix(in srgb,var(--danger) 10%,transparent); }
+  .pick-row.dup .pick-name { color: var(--danger); border-color: var(--danger); }
+  .pick-row.free { background: color-mix(in srgb,var(--green) 10%,transparent); }
+  .pick-row.free .pick-name { color: var(--green); border-color: var(--green); }
   .pick-row input[type=text] { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; font-family: ui-monospace, Menlo, monospace; }
   .pick-row input.pick-name { flex: 1.7; }
   .pick-row input.pick-upstream { flex: 1; }
@@ -138,22 +111,47 @@
 </style>
 </head>
 <body>
-<header>
-  <h1>接入点管理</h1>
-  <span class="sub" id="subtitle">修改即时生效 · 变更自动写回配置文件</span>
-  <button id="refresh-btn">刷新</button>
-  <button id="add-endpoint-btn" class="primary">+ 添加接入点</button>
-  <button id="reload-compatibility">重载兼容规则</button>
-</header>
-
-<main id="endpoint-list">
-  <div class="tabs">
-    <button id="tab-endpoints" class="tab active">接入点</button>
-    <button id="tab-models" class="tab">模型</button>
-    <button id="tab-stats" class="tab">统计</button>
+<header id="topbar">
+ <div class="top">
+  <button class="mark" id="brand" onclick="switchTab('overview')">LLM Gateway</button>
+  <nav class="main-nav" aria-label="管理导航">
+   <button data-tab="overview" onclick="switchTab('overview')">概览</button>
+   <button data-tab="usage" onclick="switchTab('usage')">接入点用量</button>
+   <button data-tab="requests" onclick="switchTab('requests')">请求明细</button>
+   <button data-tab="endpoints" id="tab-endpoints">接入点配置</button>
+  </nav>
+  <div class="tools">
+   <button id="refresh-btn" class="switch" title="刷新" aria-label="刷新"></button>
+   <button id="theme" type="button" class="switch" onclick="changeTheme()">切换主题</button>
   </div>
-  <div id="list-content"></div>
-  <div id="stats-view" style="display:none">
+ </div>
+</header>
+<div id="app">
+<main class="inner">
+ <div id="dashboard" aria-live="polite"><div class="empty">正在载入…</div></div>
+ <section class="configuration other" id="configuration" hidden>
+  <div class="between title">
+   <div><h1>接入点配置</h1><p id="config-count"></p></div>
+   <div class="row wrap"><button class="btn" id="group-mode">分组视图</button><button class="btn primary" id="add-endpoint-btn">＋ 添加接入点</button></div>
+  </div>
+  <div id="config-layout" class="split">
+   <div class="panel eplist" id="config-points"></div>
+   <div class="panel">
+    <div class="between sub" id="point-actions" hidden></div>
+    <div class="head between">
+     <h2 id="model-list-title">全部模型</h2>
+     <div class="row">
+      <input type="search" id="model-search" class="search" aria-label="搜索模型" placeholder="搜索模型、上游或接入点">
+      <button class="btn" id="add-model">＋ 添加模型</button>
+     </div>
+    </div>
+    <div class="tablewrap" id="list-content"></div>
+   </div>
+  </div>
+  <div id="grouped-list" hidden></div>
+ </section>
+ <div id="stats-view" class="other" hidden>
+  <div class="between title"><h1>详细统计</h1><button class="link" onclick="switchTab('usage')">返回接入点用量 →</button></div>
     <div class="stats-section">
       <div class="section-head">
         <h2>今日用量概览</h2>
@@ -192,7 +190,7 @@
           <div class="chart-canvas-wrap">
             <canvas id="chart-model-tps"></canvas>
           </div>
-          <div class="empty" id="empty-model-tps" style="display:none">暂无 TPS 采样（每模型至少 3 次请求）</div>
+          <div class="empty" id="empty-model-tps" style="display:none">暂无 TPS 采样（每模型至少 5 次有效请求）</div>
         </div>
         <div class="chart-card">
           <div class="card-head" style="margin-bottom:8px;">
@@ -212,14 +210,16 @@
       <div id="card-list"></div>
     </div>
   </div>
-  <div id="requests-view" style="display:none">
+ <div id="requests-view" class="other request-log" hidden>
+    <div class="between title"><h1>请求明细</h1><button class="link" id="requests-back"></button></div>
     <div class="requests-filters" id="requests-filters"></div>
-    <div class="requests-totals-row"></div>
+    <div class="requests-totals-row"><div id="requests-totals" class="card-sums"></div></div>
     <div id="requests-table-wrap"></div>
-    <div class="requests-pager" id="requests-pager"></div>
+    <div id="requests-more" role="status" aria-live="polite"></div>
   </div>
+ <footer class="endnote"><button id="tab-stats" onclick="switchTab('stats')">详细统计</button><button id="reload-compatibility">重载兼容规则</button></footer>
 </main>
-
+</div>
 <div class="modal-overlay" id="modal-overlay">
   <div class="modal" id="modal-content"></div>
 </div>
@@ -233,12 +233,13 @@
 const overlay = document.getElementById("modal-overlay");
 // 点击遮罩层（弹窗外侧）关闭弹窗
 overlay.addEventListener("click", (e) => { if (e.target === overlay) closeModal(); });
-const listEl = document.getElementById("endpoint-list");
+let endpointVersion = 0;
+let stopRequests = null;
 let endpoints = [];
 let profiles = [];
 let serverInfo = null;      // /admin/api/server 响应（api_key 哨兵，生成 curl 用）
 let expanded = new Set();
-let currentTab = "endpoints";
+let currentTab = "overview";
 let modelsSort = { key: "default", dir: "asc" };   // 模型页排序：default=接入点列表顺序
 let statsData = null;        // /admin/api/stats/day 响应
 let selectedModel = null;    // 下钻模型名，null = 全部
@@ -246,10 +247,10 @@ let bucketed = [];           // statsData.minutes 自适应合并后的桶
 let bucketWidthMin = 1;      // 当前桶宽（分钟），1 = 原始逐分钟
 let statsCharts = [];        // 活着的 Chart 实例
 let cardStates = [];         // [{baseUrl, date, models, modelsAll, data, chart}]
-let requestsState = { baseUrl: "", model: "", from: "", to: "", limit: 50, offset: 0, total: 0 };
+let requestsState = { baseUrl: "", model: "", from: "", to: "", limit: 50 };
 
-async function api(method, url, body) {
-  const opts = { method, headers: {} };
+async function api(method, url, body, signal) {
+  const opts = { method, headers: {}, signal };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
@@ -276,48 +277,28 @@ function toast(message, kind) {
 
 async function loadEndpoints() {
   try {
-    [endpoints, profiles] = await Promise.all([
+    const version = ++endpointVersion;
+    const data = await Promise.all([
       api("GET", "/admin/api/endpoints"), api("GET", "/admin/api/compatibility")
     ]);
+    if (version !== endpointVersion) return;
+    [endpoints, profiles] = data;
     render();
   } catch (err) {
     toast(err.message, "error");
-  }
-}
-
-function switchTab(tab) {
-  currentTab = tab;
-  history.replaceState(null, "", "#" + tab);
-  render();
-}
-
-function render() {
-  document.getElementById("tab-endpoints").classList.toggle("active", currentTab === "endpoints");
-  document.getElementById("tab-models").classList.toggle("active", currentTab === "models");
-  document.getElementById("tab-stats").classList.toggle("active", currentTab === "stats");
-  const content = document.getElementById("list-content");
-  content.style.display = (currentTab === "endpoints" || currentTab === "models") ? "" : "none";
-  document.getElementById("stats-view").style.display = currentTab === "stats" ? "" : "none";
-  document.getElementById("requests-view").style.display = currentTab === "requests" ? "" : "none";
-  if (currentTab === "endpoints") {
-    content.innerHTML = "";
-    for (const ep of endpoints) content.appendChild(renderEndpoint(ep));
-  } else if (currentTab === "models") {
-    content.innerHTML = "";
-    renderModels(content);
-  } else if (currentTab === "stats") {
-    loadStatsTop();
-    loadCards();
-  } else if (currentTab === "requests") {
-    renderRequestsFilters();
-    loadRequests();
+    if (!endpoints.length) render();
   }
 }
 
 function renderModels(content) {
   const rows = [];
   for (const ep of endpoints) {
-    for (const m of ep.models) rows.push({ model: m, baseUrl: ep.base_url });
+    if (selectedEndpoint && ep.base_url !== selectedEndpoint) continue;
+    for (const m of ep.models) {
+      if (!modelQuery || [m.name, m.upstream_model, ep.base_url].some(v => v?.toLowerCase().includes(modelQuery))) {
+        rows.push({ model: m, baseUrl: ep.base_url });
+      }
+    }
   }
   if (rows.length === 0) {
     const empty = document.createElement("div");
@@ -339,20 +320,23 @@ function renderModels(content) {
     nameTd.textContent = model.name;
     const epTd = document.createElement("td");
     epTd.className = "code";
-    epTd.textContent = baseUrl;
+    epTd.title = baseUrl;
+    epTd.hidden = !!selectedEndpoint;
+    epTd.appendChild(actionBtn(endpointLabel(baseUrl), () => chooseConfig(endpoints.findIndex(e => e.base_url === baseUrl)), "link"));
     const upTd = document.createElement("td");
     upTd.className = "code";
     upTd.textContent = model.upstream_model || "—";
     const sysTd = document.createElement("td");
     sysTd.className = "code";
     sysTd.textContent = modelPromptCellText(model);
+    sysTd.title = sysTd.textContent;
     const protoTd = document.createElement("td");
     protoTd.className = "code";
     protoTd.textContent = model.protocol || "—";
     const opsTd = document.createElement("td");
     const ops = document.createElement("span");
     ops.className = "actions";
-    // 编辑入口保留在「接入点」卡片展开视图；模型页提供复制curl
+    ops.appendChild(actionBtn("编辑", () => openModelModal(baseUrl, model), "edit"));
     ops.appendChild(actionBtn("复制curl", () => copyModelCurl(model)));
     ops.appendChild(actionBtn(promptButtonLabel(model), () => togglePromptTemplate(baseUrl, model)));
     ops.appendChild(actionBtn("删除", () => {
@@ -387,12 +371,13 @@ function buildModelsHeader() {
     const th = document.createElement("th");
     if (!key) { tr.appendChild(th); continue; }
     th.classList.add("sortable");
+    th.hidden = key === "endpoint" && !!selectedEndpoint;
     th.title = "点击排序";
     const arrow = modelsSort.key === key ? (modelsSort.dir === "asc" ? " ↑" : " ↓") : "";
     th.textContent = label + arrow;
     th.addEventListener("click", () => {
       modelsSort = nextSortState(modelsSort, key);
-      render();
+      displayModels();
     });
     tr.appendChild(th);
   }
@@ -479,6 +464,7 @@ function renderEndpoint(ep) {
         const ops = document.createElement("span");
         ops.className = "actions";
         ops.appendChild(actionBtn("编辑", () => openModelModal(ep.base_url, m)));
+        ops.appendChild(actionBtn("复制curl", () => copyModelCurl(m)));
         ops.appendChild(actionBtn(promptButtonLabel(m), () => togglePromptTemplate(ep.base_url, m)));
         ops.appendChild(actionBtn("删除", () => {
           confirmDialog("确定删除该模型？").then(ok => { if (ok) deleteModel(ep.base_url, m.name); });
@@ -737,6 +723,7 @@ function openEndpointModal(ep) {
         if (!baseUrl) { toast("Base URL 不能为空", "error"); return; }
         await api("POST", "/admin/api/endpoints",
                   { base_url: baseUrl, custom_headers: headers, socks5_proxy: socks5Proxy });
+        selectedEndpoint = baseUrl.replace(/\/+$/, "");
         toast("已添加接入点", "success");
       }
       closeModal();
@@ -778,6 +765,9 @@ function openModelModal(baseUrl, model) {
     : '<textarea id="m-system">' + escapeHtml(field.text) + '</textarea>';
   showModal(
     '<h2>' + (isEdit ? "编辑模型" : "添加模型") + '</h2>' +
+    (isEdit ? "" : '<label>接入点</label><select id="m-endpoint">' +
+      endpoints.map(e => '<option value="' + escapeAttr(e.base_url) + '"' +
+        (e.base_url === baseUrl ? " selected" : "") + '>' + escapeHtml(e.base_url) + '</option>').join("") + '</select>') +
     '<label>模型名称</label>' +
     '<input type="text" id="m-name" value="' + escapeAttr(isEdit ? model.name : "") + '"' + (isEdit ? " disabled" : "") + '>' +
     '<label>上游模型名</label>' +
@@ -843,6 +833,8 @@ function openModelModal(baseUrl, model) {
         const name = document.getElementById("m-name").value.trim();
         if (!name) { toast("模型名称不能为空", "error"); return; }
         payload.name = name;
+        baseUrl = document.getElementById("m-endpoint").value;
+        if (selectedEndpoint) selectedEndpoint = baseUrl;
         await api("POST", "/admin/api/endpoints/models?base_url=" + encodeURIComponent(baseUrl), payload);
         toast("已添加模型", "success");
       }
@@ -1397,7 +1389,7 @@ function nextSortState(current, key) {
 // Tab persistence via the URL hash: switching tabs rewrites the hash with
 // history.replaceState (no back-button noise), a refresh restores the tab.
 // Pure parser tested by tests/tab_test.mjs via these markers.
-const KNOWN_TABS = new Set(["endpoints", "models", "stats", "requests"]);
+const KNOWN_TABS = new Set(["endpoints", "models", "stats", "requests", "overview", "usage", "detail"]);
 
 function tabFromHash(hash) {
   const tab = String(hash || "").replace(/^#/, "");
@@ -1477,7 +1469,7 @@ function bucketMinutes(minutes, opts) {
   for (const m of minutes) {
     const key = Math.floor(m.ts / widthSec) * widthSec;   // clock-aligned
     let b = byBucket.get(key);
-    if (!b) { b = { ts: key, tokens: {}, costs: {} }; byBucket.set(key, b); }
+    if (!b) { b = { ts: key, tokens: Object.create(null), costs: Object.create(null) }; byBucket.set(key, b); }
     for (const [model, t] of Object.entries(m.tokens || {})) {
       const acc = b.tokens[model] || (b.tokens[model] = {});
       for (const k of ["input", "cache_read", "cache_write", "output"]) {
@@ -1516,26 +1508,33 @@ function destroyStatsCharts() {
   statsCharts = [];
 }
 
+let statsVersion = 0;
 async function loadStatsTop() {
+  const view = fetchId, version = ++statsVersion;
   try {
-    statsData = await api("GET", "/admin/api/stats/day?date=" + encodeURIComponent(todayStr()));
+    const data = await api("GET", "/admin/api/stats/day?date=" + encodeURIComponent(todayStr()));
+    if (view !== fetchId || version !== statsVersion) return;
+    statsData = data;
   } catch (err) {
+    if (view !== fetchId || version !== statsVersion) return;
     toast(err.message, "error");
     return;
   }
   renderStatsTop();
-  loadModelTps();
+  loadModelTps(version);
 }
 
-async function loadModelTps() {
+async function loadModelTps(version) {
+  const view = fetchId;
   let tpsData;
   try {
     tpsData = await api("GET", "/admin/api/stats/model-tps?date=" + encodeURIComponent(todayStr()));
   } catch (err) {
+    if (view !== fetchId || version !== statsVersion) return;
     toast(err.message, "error");
     return;
   }
-  renderModelTps(tpsData);
+  if (view === fetchId && version === statsVersion) renderModelTps(tpsData);
 }
 
 let tpsLogScale = null;   // null = 首次渲染时按数据离散度自动选择（最大/最小 ≥ 8 倍用对数）
@@ -1551,7 +1550,7 @@ const tpsValueLabels = {
     const { ctx } = chart;
     ctx.save();
     ctx.font = "11px -apple-system, 'PingFang SC', 'Segoe UI', sans-serif";
-    ctx.fillStyle = "#6b7280";   // 次要文字色（--muted），标签不使用系列色
+    ctx.fillStyle = Chart.defaults.color;   // 次要文字色（--muted），标签不使用系列色
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
     for (let i = 0; i < meta.data.length; i++) {
@@ -1703,6 +1702,7 @@ function renderStatsTop() {
     : 1;
   populateModelDetailSelect();
   renderModelDetail(document.getElementById("model-detail-select").value);
+  if (lastTpsRows) renderModelTps(lastTpsRows);
   if (isEmpty) return;
   renderPie();
   renderModelBars();
@@ -1711,7 +1711,7 @@ function renderStatsTop() {
 }
 
 function renderPie() {
-  const totals = {};
+  const totals = Object.create(null);
   for (const m of bucketed) {
     for (const [model, t] of Object.entries(m.tokens)) {
       totals[model] = (totals[model] || 0) + totalTokensOf(t);
@@ -1804,8 +1804,7 @@ function populateModelDetailSelect() {
     sel.appendChild(opt);
   }
   if (statsData.models.length > 0) {
-    sel.value = statsData.models[0];
-    renderModelDetail(sel.value);
+    sel.value = statsData.models.includes(selectedModel) ? selectedModel : statsData.models[0];
   }
 }
 
@@ -1842,6 +1841,7 @@ function renderModelDetail(model) {
   const datasets = [
     { label: "输入（未命中）", data: bucketed.map(x => (x.tokens[model] || {}).input || 0), backgroundColor: color(0), stack: "s" },
     { label: "输入（缓存命中）", data: bucketed.map(x => (x.tokens[model] || {}).cache_read || 0), backgroundColor: color(1), stack: "s" },
+    { label: "缓存写入", data: bucketed.map(x => (x.tokens[model] || {}).cache_write || 0), backgroundColor: color(2), stack: "s" },
     { label: "输出", data: bucketed.map(x => (x.tokens[model] || {}).output || 0), backgroundColor: color(3), stack: "s" },
   ];
   const per = bucketWidthMin > 1 ? "每 " + bucketWidthMin + " 分钟" : "逐分钟";
@@ -1856,7 +1856,7 @@ function renderModelDetail(model) {
 }
 
 function renderCostPie() {
-  const totals = {};
+  const totals = Object.create(null);
   for (const m of bucketed) {
     for (const [model, cost] of Object.entries(m.costs)) {
       totals[model] = (totals[model] || 0) + cost;
@@ -1916,7 +1916,9 @@ function escapeAttr(s) {
   return escapeHtml(s);
 }
 
+const cardFilters = new Map();
 async function loadCards() {
+  const view = fetchId;
   let eps;
   try {
     eps = await api("GET", "/admin/api/endpoints");
@@ -1924,6 +1926,7 @@ async function loadCards() {
     toast(err.message, "error");
     return;
   }
+  if (view !== fetchId) return;
   const container = document.getElementById("card-list");
   for (const card of cardStates) {
     if (card.chart) { card.chart.destroy(); card.chart = null; }
@@ -1931,15 +1934,16 @@ async function loadCards() {
   container.innerHTML = "";
   cardStates = eps.map(ep => ({
     baseUrl: ep.base_url,
-    from: todayStr(),
-    to: todayStr(),
-    models: [],
+    from: cardFilters.get(ep.base_url)?.from || todayStr(),
+    to: cardFilters.get(ep.base_url)?.to || todayStr(),
+    models: (cardFilters.get(ep.base_url)?.models || []).filter(name => ep.models.some(m => m.name === name)),
     modelsAll: ep.models.map(m => m.name),
     data: null,
     chart: null,
     granularity: "minute",
   }));
   for (const card of cardStates) {
+    if (view !== fetchId) return;
     container.appendChild(renderCardShell(card));
     await refreshCard(card);
   }
@@ -1994,6 +1998,7 @@ function renderCardShell(card) {
     const opt = document.createElement("option");
     opt.value = m;
     opt.textContent = m;
+    opt.selected = card.models.includes(m);
     modelSel.appendChild(opt);
   }
   modelSel.addEventListener("change", () => {
@@ -2009,34 +2014,46 @@ function renderCardShell(card) {
 
   const sums = document.createElement("div");
   sums.className = "card-sums";
-  sums.id = "sums-" + card.baseUrl.replace(/[^a-zA-Z0-9]/g, "_");
+  card.sums = sums;
   head.appendChild(sums);
 
   const chartWrap = document.createElement("div");
   const canvas = document.createElement("canvas");
-  canvas.id = "card-chart-" + card.baseUrl.replace(/[^a-zA-Z0-9]/g, "_");
+  card.canvas = canvas;
   chartWrap.appendChild(canvas);
 
   div.appendChild(head);
   div.appendChild(chartWrap);
   div.addEventListener("click", (e) => {
     if (e.target.closest("select, input, button")) return;
-    openRequests(card.baseUrl, card.from, card.to);
+    openRequests(card.baseUrl, card.from, card.to, card.models);
   });
   return div;
 }
 
 async function refreshCard(card) {
+  const token = card.token = Symbol();
+  if (card.chart) { card.chart.destroy(); card.chart = null; }
+  card.sums.textContent = "正在读取…";
+  if (!card.from || !card.to || card.to < card.from) {
+    card.sums.textContent = "请选择有效的起止日期";
+    return;
+  }
+  cardFilters.set(card.baseUrl, {from:card.from, to:card.to, models:card.models});
   try {
     computeGranularity(card);
     const params = new URLSearchParams({ from: card.from, to: card.to, base_url: card.baseUrl, granularity: card.granularity });
-    if (card.models.length) params.set("models", card.models.join(","));
-    card.data = await api("GET", "/admin/api/stats/endpoints?" + params.toString());
+    for (const model of card.models) params.append("model", model);
+    const result = await api("GET", "/admin/api/stats/endpoints?" + params.toString());
+    if (card.token !== token || !cardStates.includes(card)) return;
+    card.data = result;
   } catch (err) {
+    if (card.token !== token || !cardStates.includes(card)) return;
+    card.sums.textContent = "统计暂不可用";
     toast(err.message, "error");
     return;
   }
-  const sumsEl = document.getElementById("sums-" + card.baseUrl.replace(/[^a-zA-Z0-9]/g, "_"));
+  const sumsEl = card.sums;
   if (sumsEl) {
     const fmt = n => (n || 0).toLocaleString();
     // 卡片仅展示总量级指标；分项（输入/缓存读/写/输出）在使用明细页顶栏
@@ -2056,7 +2073,7 @@ function fmtBucket(ts, granularity) {
 }
 
 function renderCardChart(card) {
-  const canvas = document.getElementById("card-chart-" + card.baseUrl.replace(/[^a-zA-Z0-9]/g, "_"));
+  const canvas = card.canvas;
   if (!canvas) return;
   if (card.chart) { card.chart.destroy(); card.chart = null; }
   if (!card.data || !card.data.minutes || card.data.minutes.length === 0) return;
@@ -2067,7 +2084,7 @@ function renderCardChart(card) {
   // the bar count would exceed MAX_BUCKETS (same policy as the today tab).
   const buckets = {};
   for (const m of minutes) {
-    if (!buckets[m.ts]) buckets[m.ts] = { ts: m.ts, byModel: {}, totalInput: 0, totalCacheRead: 0, totalCacheWrite: 0 };
+    if (!buckets[m.ts]) buckets[m.ts] = { ts: m.ts, byModel: Object.create(null), totalInput: 0, totalCacheRead: 0, totalCacheWrite: 0 };
     buckets[m.ts].byModel[m.model] = { input: m.input, cache_read: m.cache_read, cache_write: m.cache_write, output: m.output };
     buckets[m.ts].totalInput += m.input;
     buckets[m.ts].totalCacheRead += m.cache_read;
@@ -2084,7 +2101,7 @@ function renderCardChart(card) {
     for (const b of sortedBuckets) {
       const key = Math.floor(b.ts / widthSec) * widthSec;
       let acc = merged.get(key);
-      if (!acc) { acc = { ts: key, byModel: {}, totalInput: 0, totalCacheRead: 0, totalCacheWrite: 0 }; merged.set(key, acc); }
+      if (!acc) { acc = { ts: key, byModel: Object.create(null), totalInput: 0, totalCacheRead: 0, totalCacheWrite: 0 }; merged.set(key, acc); }
       for (const [model, d] of Object.entries(b.byModel)) {
         const t = acc.byModel[model] || (acc.byModel[model] = { input: 0, cache_read: 0, cache_write: 0, output: 0 });
         t.input += d.input; t.cache_read += d.cache_read; t.cache_write += d.cache_write; t.output += d.output;
@@ -2139,6 +2156,7 @@ function encodeRequestsState(state) {
     model: state.model || "",
     from: state.from || "",
     to: state.to || "",
+    ...(state.models?.length ? {models: state.models} : {}),
   });
 }
 function decodeRequestsState(raw) {
@@ -2146,7 +2164,9 @@ function decodeRequestsState(raw) {
     const s = JSON.parse(raw);
     if (typeof s !== "object" || s === null || Array.isArray(s)) return null;
     const str = v => (typeof v === "string" ? v : "");
-    return { baseUrl: str(s.baseUrl), model: str(s.model), from: str(s.from), to: str(s.to) };
+    const models = Array.isArray(s.models) ? s.models.filter(v => typeof v === "string") : [];
+    return { baseUrl: str(s.baseUrl), model: str(s.model), from: str(s.from), to: str(s.to),
+             ...(models.length ? {models} : {}) };
   } catch (e) {
     return null;
   }
@@ -2188,42 +2208,91 @@ function restoreRequestsState() {
   } catch (e) { /* 静默跳过 */ }
 }
 
-function openRequests(baseUrl, from, to) {
+function openRequests(baseUrl, from, to, models = []) {
+  returnTab = currentTab;
+  requestsState.models = [...models];
   currentTab = "requests";
   history.replaceState(null, "", "#requests");
   requestsState.baseUrl = baseUrl || "";
-  requestsState.model = "";
+  requestsState.model = models.length === 1 ? models[0] : "";
   // Card filter is date-only; detail view uses datetime-local inputs.
   requestsState.from = from ? (from.includes("T") ? from : from + "T00:00") : "";
   requestsState.to = to ? (to.includes("T") ? to : to + "T23:59") : "";
-  requestsState.offset = 0;
-  requestsState.total = 0;
   persistRequestsState();
   render();
+  window.scrollTo(0, 0);
 }
 
-async function loadRequests() {
+function loadRequests() {
+  stopRequests?.();
+  const wrap = document.getElementById("requests-table-wrap");
+  const more = document.getElementById("requests-more");
+  wrap.replaceChildren();
+  more.replaceChildren();
+  renderRequestsTotals(null);
   if (!requestsState.from || !requestsState.to) {
-    toast("请选择起止时间", "error");
+    wrap.textContent = "请选择起止时间";
     return;
   }
-  const params = new URLSearchParams();
-  params.set("from", requestsState.from);
-  params.set("to", requestsState.to);
+
+  // Freeze the filters for this scroll session. A new query cancels the old one.
+  const params = new URLSearchParams({
+    from: requestsState.from, to: requestsState.to, limit: String(requestsState.limit),
+  });
   if (requestsState.baseUrl) params.set("base_url", requestsState.baseUrl);
-  if (requestsState.model) params.set("model", requestsState.model);
-  params.set("limit", String(requestsState.limit));
-  params.set("offset", String(requestsState.offset));
-  let data;
-  try {
-    data = await api("GET", "/admin/api/requests?" + params.toString());
-  } catch (err) {
-    toast(err.message, "error");
-    return;
+  if (requestsState.models?.length) {
+    for (const name of requestsState.models) params.append("models", name);
+  } else if (requestsState.model) params.set("model", requestsState.model);
+
+  const controller = new AbortController();
+  const observer = new IntersectionObserver(entries => {
+    if (entries.some(entry => entry.isIntersecting)) loadNext();
+  }, { rootMargin: "0px 0px 400px 0px" });
+  const sizing = new ResizeObserver(() => {
+    wrap.classList.toggle("fits", wrap.scrollWidth <= wrap.clientWidth);
+  });
+  sizing.observe(wrap);
+  stopRequests = () => {
+    observer.disconnect();
+    sizing.disconnect();
+    controller.abort();
+    stopRequests = null;
+  };
+
+  let loading = false, finished = false;
+  let offset = 0, previousTotal = null, initialTotal = 0, loaded = 0;
+  async function loadNext() {
+    if (loading || finished || controller.signal.aborted) return;
+    loading = true;
+    observer.unobserve(more);
+    more.textContent = loaded ? "正在加载更多记录…" : "正在读取请求记录…";
+    params.set("offset", String(offset));
+    try {
+      const data = await api("GET", "/admin/api/requests?" + params, undefined, controller.signal);
+      if (controller.signal.aborted) return;
+      const batch = requestBatch(offset, previousTotal, data);
+      if (previousTotal === null) {
+        initialTotal = data.total;
+        renderRequestsTotals(data.totals);
+      }
+      appendRequestRows(batch.items);
+      loaded += batch.items.length;
+      offset = batch.offset;
+      previousTotal = data.total;
+      finished = !batch.more;
+      const progress = finished ? "已加载全部 " + loaded + " 条" : "已加载 " + loaded + " / " + initialTotal + " 条";
+      more.textContent = loaded ? progress : "";
+      if (data.total > initialTotal) more.textContent += " · 有新请求，刷新查看";
+      if (!finished) observer.observe(more);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      more.textContent = (loaded ? "加载更多记录失败" : "查询失败") + " · " + err.message;
+      more.appendChild(actionBtn("重试", loadNext, "link"));
+    } finally {
+      loading = false;
+    }
   }
-  requestsState.total = data.total;
-  renderRequestsTotals(data.totals);
-  renderRequestsTable(data.items);
+  loadNext();
 }
 
 function renderRequestsTotals(totals) {
@@ -2237,6 +2306,7 @@ function renderRequestsTotals(totals) {
     " · 缓存读: <b>" + fmt(totals.cache_read) + "</b>" +
     " · 缓存写: <b>" + fmt(totals.cache_write) + "</b>" +
     " · 输出: <b>" + fmt(totals.output) + "</b>" +
+    " · 成本: <b>" + money(totals.cost, 4) + "</b>" + pendingNote(totals) +
     " · 总命中率: <b>" + ((totals.cache_hit_rate || 0) * 100).toFixed(1) + "%</b>";
 }
 
@@ -2253,130 +2323,100 @@ function reasoningEffortLabel(item) {
   const effort = String(item && item.reasoning_effort || "").trim();
   return effort || "—";
 }
+// Rows are ordered newest first. New arrivals shift the offset while scrolling.
+// Skip the overlap without comparing cell values (two requests can be identical).
+function requestBatch(offset, previousTotal, data) {
+  const shift = previousTotal === null ? 0 : Math.max(0, data.total - previousTotal);
+  const items = data.items.slice(shift);
+  const next = offset + shift + items.length;
+  return { items, offset: next, more: data.items.length > 0 && next < data.total };
+}
 // REQUESTS-DETAIL-END
 
-function renderRequestsTable(items) {
+function appendRequestRows(items) {
   const wrap = document.getElementById("requests-table-wrap");
-  if (items.length === 0) {
-    wrap.innerHTML = '<div class="empty">暂无请求记录</div>';
-  } else {
+  let tbody = wrap.querySelector("tbody");
+  if (!items.length) {
+    if (!tbody) wrap.innerHTML = '<div class="empty">暂无请求记录</div>';
+    return;
+  }
+  if (!tbody) {
     const table = document.createElement("table");
     const thead = document.createElement("thead");
     thead.innerHTML = "<tr><th>时间</th><th>接入点</th><th>模型</th><th>协议（请求 → 实际）</th><th>思考强度</th><th>输入</th><th>缓存读</th><th>缓存写</th><th>输出</th><th>状态</th><th>成本</th></tr>";
     table.appendChild(thead);
-    const tbody = document.createElement("tbody");
-    for (const it of items) {
-      const tr = document.createElement("tr");
-      const ts = new Date(it.ts * 1000);
-      const timeStr = ts.getFullYear() + "-" + String(ts.getMonth() + 1).padStart(2, "0") + "-"
-        + String(ts.getDate()).padStart(2, "0") + " " + String(ts.getHours()).padStart(2, "0")
-        + ":" + String(ts.getMinutes()).padStart(2, "0") + ":" + String(ts.getSeconds()).padStart(2, "0");
-      const cells = [
-        timeStr, it.base_url, it.model,
-        protocolFlowLabel(it), reasoningEffortLabel(it),
-        String(it.input_tokens), String(it.cache_read_tokens), String(it.cache_write_tokens),
-        String(it.output_tokens), String(it.status),
-        it.cost_usd === null ? "—" : "$" + it.cost_usd.toFixed(4),
-      ];
-      for (let i = 0; i < cells.length; i++) {
-        const c = cells[i];
-        const td = document.createElement("td");
-        td.textContent = c;
-        if (i === 3 || i === 4) td.className = "protocol-cell";
-        tr.appendChild(td);
-      }
-      tbody.appendChild(tr);
-    }
-    table.appendChild(tbody);
-    wrap.innerHTML = "";
-    wrap.appendChild(table);
+    tbody = table.createTBody();
+    wrap.replaceChildren(table);
   }
-  const pager = document.getElementById("requests-pager");
-  const pages = Math.ceil(requestsState.total / requestsState.limit) || 1;
-  const page = Math.floor(requestsState.offset / requestsState.limit) + 1;
-  pager.innerHTML =
-    '<button id="req-prev" ' + (requestsState.offset === 0 ? "disabled" : "") + '>上一页</button>' +
-    '<span>第 ' + page + ' / ' + pages + ' 页 · 共 ' + requestsState.total + ' 条</span>' +
-    '<button id="req-next" ' + (requestsState.offset + requestsState.limit >= requestsState.total ? "disabled" : "") + '>下一页</button>';
-  document.getElementById("req-prev").addEventListener("click", () => {
-    requestsState.offset = Math.max(0, requestsState.offset - requestsState.limit);
-    loadRequests();
-  });
-  document.getElementById("req-next").addEventListener("click", () => {
-    requestsState.offset += requestsState.limit;
-    loadRequests();
-  });
+  const fragment = document.createDocumentFragment();
+  for (const it of items) {
+    const tr = document.createElement("tr");
+    const ts = new Date(it.ts * 1000);
+    const timeStr = ts.getFullYear() + "-" + String(ts.getMonth() + 1).padStart(2, "0") + "-"
+      + String(ts.getDate()).padStart(2, "0") + " " + String(ts.getHours()).padStart(2, "0")
+      + ":" + String(ts.getMinutes()).padStart(2, "0") + ":" + String(ts.getSeconds()).padStart(2, "0");
+    const cells = [
+      timeStr, it.base_url, it.model,
+      protocolFlowLabel(it), reasoningEffortLabel(it),
+      String(it.input_tokens), String(it.cache_read_tokens), String(it.cache_write_tokens),
+      String(it.output_tokens), String(it.status),
+      it.cost_usd === null ? "—" : "$" + it.cost_usd.toFixed(4),
+    ];
+    for (let i = 0; i < cells.length; i++) {
+      const c = cells[i];
+      const td = document.createElement("td");
+      td.textContent = c;
+      if (i === 3 || i === 4) td.className = "protocol-cell";
+      tr.appendChild(td);
+    }
+    fragment.appendChild(tr);
+  }
+  tbody.appendChild(fragment);
 }
 
 function renderRequestsFilters() {
   const wrap = document.getElementById("requests-filters");
   wrap.innerHTML = "";
-  // 统计行也要清空：查询按钮挂在那里，不清空会在每次重渲染时叠加
-  const totalsRow = document.querySelector(".requests-totals-row");
-  if (totalsRow) {
-    totalsRow.innerHTML = "";
-    const totalsEl = document.createElement("div");
-    totalsEl.className = "card-sums";
-    totalsEl.id = "requests-totals";
-    totalsEl.style.margin = "0";
-    totalsRow.appendChild(totalsEl);
-  }
+  const back = document.getElementById("requests-back");
+  back.textContent = returnTab === "detail" ? "← 模型明细" : returnTab === "stats" ? "← 详细统计" : "← 接入点用量";
+  back.onclick = () => switchTab(returnTab);
 
-  // 单行：返回按钮 + 接入点/模型选择器 + 日期组（nowrap）+ 查询按钮
-  const row = document.createElement("div");
-  row.className = "requests-filters";
-  const back = document.createElement("button");
-  back.textContent = "← 返回统计";
-  back.addEventListener("click", () => switchTab("stats"));
-  row.appendChild(back);
-
+  const scope = document.createElement("div");
+  scope.className = "request-scope";
   const epSel = document.createElement("select");
   epSel.id = "req-base-url";
+  epSel.setAttribute("aria-label", "选择接入点");
   const optAll = document.createElement("option");
   optAll.value = "";
   optAll.textContent = "全部接入点";
   epSel.appendChild(optAll);
-  for (const ep of endpoints) {
-    const opt = document.createElement("option");
-    opt.value = ep.base_url;
-    opt.textContent = ep.base_url;
-    epSel.appendChild(opt);
-  }
+  const urls = new Set([...endpoints.map(e=>e.base_url), ...providers.map(p=>p.name)]);
+  if (requestsState.baseUrl) urls.add(requestsState.baseUrl);
+  for (const url of urls) epSel.add(new Option(url, url));
   epSel.value = requestsState.baseUrl;
   epSel.title = epSel.value || "全部接入点";
 
-  const modelSel = document.createElement("select");
-  modelSel.id = "req-model";
-
-  // 按当前接入点构建模型选项；接入点切换时联动重建（选中模型不在新列表则清空）
+  const savedModels = new Set(requestsState.models || []);
+  if (requestsState.model) savedModels.add(requestsState.model);
+  let selected = [...savedModels];
   function rebuildModelOptions() {
-    modelSel.innerHTML = "";
-    const optAllM = document.createElement("option");
-    optAllM.value = "";
-    optAllM.textContent = "全部模型";
-    modelSel.appendChild(optAllM);
-    for (const name of modelsForBaseUrl(epSel.value, endpoints)) {
-      const opt = document.createElement("option");
-      opt.value = name;
-      opt.textContent = name;
-      modelSel.appendChild(opt);
-    }
-    modelSel.value = keepIfListed(requestsState.model, modelsForBaseUrl(epSel.value, endpoints));
-    modelSel.title = modelSel.value || "全部模型";
+    const names = [...new Set([...modelChoices(epSel.value), ...selected])];
+    scope.replaceChildren(epSel);
+    scope.insertAdjacentHTML("beforeend", modelDropdown(names, "req-model"));
+    bindModelDropdown(scope.querySelector("#req-model"), selected, models => {
+      selected = models;
+      query();
+    });
   }
-  rebuildModelOptions();
-
   epSel.addEventListener("change", () => {
     epSel.title = epSel.value || "全部接入点";
-    requestsState.model = "";   // 切接入点时清内存中的模型选择，避免提交陈旧值
+    selected = [];
     rebuildModelOptions();
+    query();
   });
-  row.appendChild(epSel);
+  rebuildModelOptions();
+  wrap.appendChild(scope);
 
-  modelSel.addEventListener("change", () => { modelSel.title = modelSel.value || "全部模型"; });
-  row.appendChild(modelSel);
-
-  // 两个日期 + ~ 打包为 nowrap 组，换行永远不落在中间
   const timeGroup = document.createElement("span");
   timeGroup.className = "req-time-group";
   const fromInput = document.createElement("input");
@@ -2391,23 +2431,22 @@ function renderRequestsFilters() {
   toInput.id = "req-to";
   toInput.value = requestsState.to;
   timeGroup.append(fromInput, tsep, toInput);
-  row.appendChild(timeGroup);
-  wrap.appendChild(row);
+  wrap.appendChild(timeGroup);
 
-  // 查询按钮挂在统计行右侧（统计行由 renderRequestsTotals 渲染，按钮先行注入）
   const queryBtn = document.createElement("button");
   queryBtn.textContent = "查询";
   queryBtn.className = "primary req-query-btn";
-  queryBtn.addEventListener("click", () => {
-    requestsState.baseUrl = document.getElementById("req-base-url").value;
-    requestsState.model = document.getElementById("req-model").value;
-    requestsState.from = document.getElementById("req-from").value;
-    requestsState.to = document.getElementById("req-to").value;
-    requestsState.offset = 0;
+  function query() {
+    requestsState.baseUrl = epSel.value;
+    requestsState.models = [...selected];
+    requestsState.model = requestsState.models.length === 1 ? requestsState.models[0] : "";
+    requestsState.from = fromInput.value;
+    requestsState.to = toInput.value;
     persistRequestsState();
     loadRequests();
-  });
-  document.querySelector(".requests-totals-row").appendChild(queryBtn);
+  }
+  queryBtn.addEventListener("click", query);
+  wrap.appendChild(queryBtn);
 }
 
 document.getElementById("add-endpoint-btn").addEventListener("click", () => openEndpointModal(null));
@@ -2419,29 +2458,20 @@ document.getElementById("reload-compatibility").addEventListener("click", async 
     toast(err.message, "error");
   }
 });
-document.getElementById("refresh-btn").addEventListener("click", () => {
-  if (currentTab === "stats") { loadStatsTop(); loadCards(); }
-  else { loadEndpoints(); }
-});
 document.getElementById("tab-endpoints").addEventListener("click", () => switchTab("endpoints"));
-document.getElementById("tab-models").addEventListener("click", () => switchTab("models"));
-document.getElementById("tab-stats").addEventListener("click", () => switchTab("stats"));
 document.getElementById("back-all-models").addEventListener("click", () => { selectedModel = null; renderStatsTop(); });
 document.getElementById("model-detail-select").addEventListener("change", (e) => { renderModelDetail(e.target.value); });
 document.getElementById("refresh-overview-btn").addEventListener("click", () => { loadStatsTop(); });
-document.getElementById("refresh-model-detail-btn").addEventListener("click", () => { loadModelTps(); loadStatsTop(); });
+document.getElementById("refresh-model-detail-btn").addEventListener("click", () => { loadStatsTop(); });
 document.getElementById("tps-scale-btn").addEventListener("click", () => {
   tpsLogScale = !tpsLogScale;
   updateTpsScaleBtn();
   if (lastTpsRows) renderModelTps(lastTpsRows);
 });
 
-// Refresh restores the tab from the URL hash (written by switchTab), and the
-// requests view also restores its filter state from sessionStorage.
-currentTab = tabFromHash(location.hash);
-if (currentTab === "requests") restoreRequestsState();
-loadEndpoints();
-loadServerInfo();
 </script>
+<script src="/static/dashboard.js"></script>
+<script src="/static/scene.js"></script>
+<script>boot(location.hash ? tabFromHash(location.hash) : "overview")</script>
 </body>
 </html>
