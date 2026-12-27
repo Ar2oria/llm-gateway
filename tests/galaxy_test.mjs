@@ -69,3 +69,36 @@ for (const t of [0, 20, 90, 600, 3600]) {
   }
 }
 console.log("Galaxy arm density and long-running rotation passed");
+
+// Compare the same particle at the same model time. Only the region reached
+// by the front should move, including when the press is far from the core.
+function sample(shape, wave) {
+  galaxy.paint({
+    w: 2, h: 2, cx: 0, cy: 0, r: 1, ratio: 1, angle: 0.12,
+    tilt: -0.35, zoom: 1, t: 3, m: shape, warp: 0, pointer: { on: 0 }, light: false, wave,
+  });
+  return points.map(([r, a]) => [r * Math.cos(a), r * Math.sin(a)]);
+}
+for (const shape of [0, 1]) {
+  const base = sample(shape, null);
+  for (const sign of [-1, 1]) {
+    const [x, y] = base.find(([x, y]) => x * sign > 0.5 && Math.abs(y) < 0.35);
+    const wave = { x, y, phase: 0.09, fade: 1, scale: 1.2, reach: Math.hypot(x, y) + 1.5 };
+    const early = sample(shape, wave);
+    const later = sample(shape, { ...wave, phase: 0.92 });
+    let local = 0, far = 0, reached = 0;
+    base.forEach(([px, py], i) => {
+      const dx = px - x, dy = py - y, distance = Math.hypot(dx, dy);
+      const mx = early[i][0] - px, my = early[i][1] - py;
+      if (distance > 0.04 && distance < 0.14 && Math.abs(dx * my - dy * mx) > 0.0002) local++;
+      if (distance > 0.65) {
+        far++;
+        assert.ok(Math.hypot(mx, my) < 1e-8, "the far side stays on its undisturbed orbit");
+        if (Math.hypot(later[i][0] - px, later[i][1] - py) > 0.02) reached++;
+      }
+    });
+    assert.ok(local > 4, "particles near the press twist around it");
+    assert.ok(far > 1000 && reached > far * 0.94, "the same wave eventually crosses the model");
+  }
+}
+console.log("Pointer-origin spread passed for both shapes");
