@@ -327,3 +327,33 @@ def test_model_tps_all_outliers_omits_model(tmp_path):
     assert db.model_tps(base, base + 3600) == [
         {"model": "m1", "tps": 20.0, "samples": 5, "avg_ttft_ms": 15000.0}
     ]
+
+
+def test_codex_replay(tmp_path):
+    import sqlite3
+    import pytest
+    path = tmp_path / "usage.db"
+    db = StatsDb(path)
+    _seed(db, 123)
+    _seed(db, 123)
+    db.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_requests_external_id")
+        if "external_id" in {r[1] for r in conn.execute("PRAGMA table_info(requests)")}:
+            conn.execute("ALTER TABLE requests DROP COLUMN external_id")
+    db = StatsDb(path)
+    row = dict(ts=123, model="m1", external_id="a", input_tokens=15, output_tokens=7,
+               cache_read_tokens=2, cache_write_tokens=0, reasoning_effort="high", cost_usd=0.123)
+    db.insert_codex([row])
+    db.close()
+    db = StatsDb(path)
+    db.insert_codex([dict(row, cost_usd=4.0)])
+    items, total = db.list_requests(0, 200, "subscription://codex", None, 10, 0)
+    assert total == 1 and items[0]["cost_usd"] == 0.123
+    assert items[0]["tps"] is None and items[0]["status"] == 0
+    assert db.codex_models() == ["m1"]
+    assert len(db.pending()) == 2
+    with pytest.raises(sqlite3.IntegrityError):
+        db.insert_codex([dict(row, external_id="b"), dict(row, external_id="c", model=None)])
+    assert db.list_requests(0, 200, None, None, 10, 0)[1] == 3
+    db.close()

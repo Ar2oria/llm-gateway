@@ -9,6 +9,8 @@ import threading
 from pathlib import Path
 from statistics import median
 
+from gateway.config import CODEX_SUBSCRIPTION
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -83,6 +85,35 @@ class StatsDb:
             if "reasoning_effort" not in cols:
                 self._conn.execute(
                     "ALTER TABLE requests ADD COLUMN reasoning_effort TEXT")
+            if "external_id" not in cols:
+                self._conn.execute("ALTER TABLE requests ADD COLUMN external_id TEXT")
+            self._conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_requests_external_id "
+                "ON requests(base_url, external_id) WHERE external_id IS NOT NULL")
+
+    def insert_codex(self, rows: list[dict]) -> None:
+        """Freeze API equivalents here so the proxy pricing worker never sees them."""
+        with self._lock, self._conn:
+            self._conn.executemany(
+                """INSERT INTO requests (
+                    base_url, ts, model, external_id, input_tokens, cache_read_tokens,
+                    cache_write_tokens, output_tokens, reasoning_effort, cost_usd, status, client_protocol
+                ) VALUES (
+                    :base_url, :ts, :model, :external_id, :input_tokens, :cache_read_tokens,
+                    :cache_write_tokens, :output_tokens, :reasoning_effort, :cost_usd, 0, 'openai_responses'
+                ) ON CONFLICT(base_url, external_id) WHERE external_id IS NOT NULL DO NOTHING""",
+                (dict(r, base_url=CODEX_SUBSCRIPTION) for r in rows),
+            )
+
+    def codex_models(self) -> list[str]:
+        with self._lock:
+            return [row[0] for row in self._conn.execute(
+                "SELECT DISTINCT model FROM requests WHERE base_url = ? ORDER BY model",
+                (CODEX_SUBSCRIPTION,))]
+
+    def request_snapshot(self) -> int:
+        with self._lock:
+            return self._conn.execute("SELECT COALESCE(MAX(id), 0) FROM requests").fetchone()[0]
 
     def close(self) -> None:
         with self._lock:
@@ -182,11 +213,14 @@ class StatsDb:
 
     def token_totals(self, start_ts: int, end_ts: int, base_url: str | None,
                      models: list[str] | None = None,
-                     model: str | None = None) -> dict:
+                     model: str | None = None, snapshot: int | None = None) -> dict:
         """Aggregate token sums by kind (optional endpoint / model filters),
         plus the overall cache hit rate over the prompt side."""
         clause = ""
-        args: list = [start_ts, end_ts]
+        args: list = [CODEX_SUBSCRIPTION, start_ts, end_ts]
+        if snapshot is not None:
+            clause += " AND id <= ?"
+            args.append(snapshot)
         if base_url:
             clause += " AND base_url = ?"
             args.append(base_url)
@@ -200,7 +234,7 @@ class StatsDb:
             r = self._conn.execute(
                 "SELECT SUM(input_tokens), SUM(cache_read_tokens),"
                 " SUM(cache_write_tokens), SUM(output_tokens),"
-                " COALESCE(SUM(cost_usd), 0), COUNT(*) - COUNT(cost_usd)"
+                " COALESCE(SUM(cost_usd), 0), COUNT(*) - COUNT(cost_usd), MAX(base_url = ?)"
                 f" FROM requests WHERE ts >= ? AND ts < ?{clause}",
                 args,
             ).fetchone()
@@ -216,6 +250,7 @@ class StatsDb:
             "output": output,
             "cost": round(r[4], 6),
             "pending": r[5],
+            "has_subscription": bool(r[6]),
             "cache_hit_rate": round(cache_read / prompt_side, 4) if prompt_side else 0.0,
         }
 
@@ -280,9 +315,12 @@ class StatsDb:
 
     def list_requests(self, start_ts: int, end_ts: int, base_url: str | None,
                       model: str | None, limit: int, offset: int,
-                      models: list[str] | None = None) -> tuple[list[dict], int]:
+                      models: list[str] | None = None, snapshot: int | None = None) -> tuple[list[dict], int]:
         where = "ts >= ? AND ts < ?"
         args: list = [start_ts, end_ts]
+        if snapshot is not None:
+            where += " AND id <= ?"
+            args.append(snapshot)
         if base_url:
             where += " AND base_url = ?"
             args.append(base_url)

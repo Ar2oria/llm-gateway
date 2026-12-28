@@ -83,6 +83,12 @@ class ConfigStore:
             config = replace(self.config)
             self._snapshot = _Snapshot(config, ModelRouter(config), self._snapshot.raw)
 
+    def set_codex_subscription(self, enabled: bool) -> None:
+        with self._lock:
+            raw = copy.deepcopy(self._snapshot.raw)
+            raw["server"]["codex_subscription_enabled"] = enabled
+            self._commit(raw)
+
     def set_models_news(self, base_url: str, ids: list[str] | None) -> None:
         """Set (or clear with ``None``/empty) the endpoint's models_news flag
         list — upstream ids the watcher saw as new since the user last opened

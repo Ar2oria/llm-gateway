@@ -182,6 +182,7 @@ def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
                              base_url: str | None = None,
                              model: str | None = None,
                              models: list[str] | None = Query(None),
+                             snapshot: int | None = Query(None, ge=0, le=2**63 - 1),
                              limit: int = 50, offset: int = 0) -> Response:
         if db is None:
             return _error(503, STATS_DISABLED_MESSAGE)
@@ -197,6 +198,9 @@ def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
             return _error(400, "limit must be between 1 and 200")
         if offset < 0:
             return _error(400, "offset must be non-negative")
-        items, total = db.list_requests(start, end, base_url, model, limit, offset, models)
-        totals = db.token_totals(start, end, base_url, model=model, models=models)
-        return _json_response({"total": total, "items": items, "totals": totals})
+        # Backfills can appear anywhere in time order, including between pages.
+        if snapshot is None:
+            snapshot = db.request_snapshot()
+        items, total = db.list_requests(start, end, base_url, model, limit, offset, models, snapshot)
+        totals = db.token_totals(start, end, base_url, model=model, models=models, snapshot=snapshot)
+        return _json_response({"total": total, "items": items, "totals": totals, "snapshot": snapshot})

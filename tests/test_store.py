@@ -375,3 +375,18 @@ def test_endpoint_dicts_exposes_prompt_template(tmp_path):
     models = store.endpoint_dicts(base_url="https://a.com")[0]["models"]
     assert models[0]["prompt_template"] == "system-prompt"
     assert models[1]["prompt_template"] is None
+
+
+def test_codex_persistence(tmp_path, monkeypatch):
+    store, p = make_store(tmp_path)
+    store.add_endpoint("https://empty")
+    store.set_codex_subscription(True)
+    assert load_config(p).codex_subscription_enabled
+    assert store.endpoint_dicts()[-1]["models"] == []
+
+    def fail(raw):
+        raise OSError("disk full")
+    monkeypatch.setattr(store, "_atomic_write", fail)
+    with pytest.raises(StoreError):
+        store.set_codex_subscription(False)
+    assert store.config.codex_subscription_enabled and load_config(p).codex_subscription_enabled

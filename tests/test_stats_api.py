@@ -359,3 +359,18 @@ def test_card_filters_do_not_split_model_names(tmp_path):
     assert set(data["models"]) == {"a/b,c", "d"}
     legacy = client.get(path, params={**params, "models": "a/b,c"}).json()
     assert set(legacy["models"]) == {"a/b", "c"}
+
+
+def test_requests_snapshot(tmp_path):
+    client, db, worker = make_client(tmp_path)
+    day, start = _today_range()
+    for offset in [10, 30]:
+        _seed(db, start, ts_offset=offset)
+    path = f"/admin/api/requests?from={day}&to={day}&limit=1"
+    first = client.get(path).json()
+    _seed(db, start, ts_offset=20, base_url="subscription://codex")
+    second = client.get(path + f"&offset=1&snapshot={first['snapshot']}").json()
+    assert second["total"] == 2 and second["items"][0]["ts"] == start + 10
+    assert second["totals"] == first["totals"]
+    assert client.get(path).json()["totals"]["has_subscription"]
+    assert client.get(path).json()["total"] == 3

@@ -92,6 +92,9 @@ class EndpointConfig:
     models_news: list[str] = field(default_factory=list)  # upstream ids flagged 模型上新; written by the watcher only
 
 
+CODEX_SUBSCRIPTION = "subscription://codex"
+
+
 @dataclass
 class GatewayConfig:
     host: str
@@ -99,6 +102,7 @@ class GatewayConfig:
     api_key: str
     endpoints: list[EndpointConfig]
     debug_log: bool = False
+    codex_subscription_enabled: bool = False
 
     profiles: tuple[str, ...] = field(init=False, repr=False)
 
@@ -174,6 +178,9 @@ def validate_config(raw: dict) -> GatewayConfig:
     debug_log = server.get("debug_log", False)
     if not isinstance(debug_log, bool):
         raise ConfigError("server.debug_log must be a boolean")
+    codex_enabled = server.get("codex_subscription_enabled", False)
+    if not isinstance(codex_enabled, bool):
+        raise ConfigError("server.codex_subscription_enabled must be a boolean")
     endpoints_raw = raw.get("endpoints", [])
     if not isinstance(endpoints_raw, list):
         raise ConfigError("endpoints must be a list")
@@ -183,6 +190,8 @@ def validate_config(raw: dict) -> GatewayConfig:
         if not isinstance(item, dict):
             raise ConfigError("each endpoint must be an object")
         base_url = normalize_base_url(str(item.get("base_url") or ""))
+        if base_url.lower() == CODEX_SUBSCRIPTION:
+            raise ConfigError("subscription://codex is reserved for usage statistics")
         models = item.get("models")
         if not base_url or not isinstance(models, list):
             raise ConfigError("each endpoint requires 'base_url' and a 'models' list")
@@ -248,6 +257,7 @@ def validate_config(raw: dict) -> GatewayConfig:
         api_key=str(api_key),
         endpoints=endpoints,
         debug_log=debug_log,
+        codex_subscription_enabled=codex_enabled,
     )
 
 
@@ -290,6 +300,7 @@ def config_to_dict(config: GatewayConfig) -> dict:
             "port": config.port,
             "api_key": config.api_key,
             "debug_log": config.debug_log,
+            "codex_subscription_enabled": config.codex_subscription_enabled,
         },
         "endpoints": list(by_base.values()),
     }

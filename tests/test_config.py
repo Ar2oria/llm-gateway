@@ -549,3 +549,15 @@ def test_prompt_template_trims_surrounding_whitespace():
     cfg = validate_config(raw)
     assert cfg.endpoints[0].prompt_template == "system-prompt"
     assert config_to_dict(cfg)["endpoints"][0]["models"][0]["prompt_template"] == "system-prompt"
+
+
+def test_codex_config():
+    raw = {"server": {"api_key": "test"}}
+    assert not validate_config(raw).codex_subscription_enabled
+    raw["server"]["codex_subscription_enabled"] = True
+    assert config_to_dict(validate_config(raw))["server"]["codex_subscription_enabled"] is True
+    for value in [0, "true", None]:
+        with pytest.raises(ConfigError):
+            validate_config({"server": dict(raw["server"], codex_subscription_enabled=value)})
+    with pytest.raises(ConfigError):
+        validate_config(dict(raw, endpoints=[{"base_url": "subscription://codex/", "models": []}]))
