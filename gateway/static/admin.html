@@ -65,20 +65,6 @@
   .toast { background: #1f2937; color: #fff; padding: 10px 16px; border-radius: var(--radius); font-size: 13px; box-shadow: 0 4px 12px rgba(0,0,0,.2); }
   .toast.error { background: var(--danger); }
   .toast.success { background: #16a34a; }
-  .stats-section { margin-bottom: 20px; }
-  .stats-section h2 { font-size: 15px; margin: 4px 0 12px; }
-  .section-head { display: flex; align-items: center; gap: 10px; margin: 4px 0 12px; }
-  .section-head h2 { margin: 0; }
-  .section-head .mini-refresh { font-size: 12px; padding: 2px 10px; border-radius: 999px; }
-  .stats-grid { display: grid; grid-template-columns: 320px 1fr; gap: 12px; margin-bottom: 12px; }
-  .chart-card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; min-height: 260px; }
-  .chart-card.fill { display: flex; flex-direction: column; }
-  .chart-canvas-wrap { position: relative; flex: 1 1 auto; min-height: 0; }
-  .card-row { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 16px; margin-bottom: 12px; cursor: pointer; }
-  .card-row:hover { border-color: var(--accent); }
-  .card-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .card-head .url { font-weight: 600; flex: 1; word-break: break-all; min-width: 120px; }
-  .card-head select, .card-head input[type=date] { padding: 4px 6px; border: 1px solid var(--border); border-radius: 6px; font-size: 12px; }
   .card-sums { display: flex; gap: 24px; margin: 10px 0 6px; font-size: 13px; }
   .card-sums b { color: var(--accent); }
   .requests-filters { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
@@ -151,65 +137,67 @@
   <div id="grouped-list" hidden></div>
  </section>
  <div id="stats-view" class="other" hidden>
-  <div class="between title"><h1>详细统计</h1><button class="link" onclick="switchTab('usage')">返回接入点用量 →</button></div>
-    <div class="stats-section">
-      <div class="section-head">
-        <h2>今日用量概览</h2>
-        <button class="mini-refresh" id="refresh-overview-btn">刷新</button>
-      </div>
-      <div class="stats-grid">
-        <div class="chart-card">
-          <canvas id="chart-pie"></canvas>
-          <div class="empty" id="empty-pie" style="display:none">今天暂无请求数据</div>
-        </div>
-        <div class="chart-card">
-          <div id="drilldown-bar" style="display:none; margin-bottom:8px;">
-            <button id="back-all-models">← 返回全部模型</button>
-          </div>
-          <canvas id="chart-model-bars"></canvas>
-          <div class="empty" id="empty-model-bars" style="display:none">今天暂无请求数据</div>
-        </div>
-        <div class="chart-card">
-          <canvas id="chart-cost-pie"></canvas>
-          <div class="empty" id="empty-cost-pie" style="display:none">今天暂无请求数据</div>
-        </div>
-        <div class="chart-card">
-          <canvas id="chart-cost-bars"></canvas>
-          <div class="empty" id="empty-cost-bars" style="display:none">今天暂无请求数据</div>
-        </div>
-      </div>
-    </div>
-    <div class="stats-section">
-      <div class="section-head">
-        <h2>模型明细</h2>
-        <button class="mini-refresh" id="tps-scale-btn" title="在对数/线性刻度间切换">刻度：线性</button>
-        <button class="mini-refresh" id="refresh-model-detail-btn">刷新</button>
-      </div>
-      <div class="stats-grid">
-        <div class="chart-card fill">
-          <div class="chart-canvas-wrap">
-            <canvas id="chart-model-tps"></canvas>
-          </div>
-          <div class="empty" id="empty-model-tps" style="display:none">暂无 TPS 采样（每模型至少 5 次有效请求）</div>
-        </div>
-        <div class="chart-card">
-          <div class="card-head" style="margin-bottom:8px;">
-            <label style="font-size:13px;color:var(--muted)">选择模型：</label>
-            <select id="model-detail-select" style="flex:1;max-width:300px">
-              <option value="">— 请选择 —</option>
-            </select>
-            <span id="model-detail-hitrate" style="font-size:13px;color:var(--muted);margin-left:12px;display:none"></span>
-          </div>
-          <canvas id="chart-model-detail"></canvas>
-          <div class="empty" id="empty-model-detail" style="display:none">请选择一个模型</div>
-        </div>
-      </div>
-    </div>
-    <div class="stats-section">
-      <h2>接入点统计</h2>
-      <div id="card-list"></div>
-    </div>
+  <div class="between title">
+   <div class="breadcrumb"><button class="link" onclick="switchTab('usage')">接入点用量</button>　/　<h1>详细统计</h1></div>
+   <div class="row"><span class="muted">今日<span id="stats-date"></span></span><button class="btn" id="stats-refresh" onclick="loadEndpoints()">刷新</button></div>
   </div>
+  <div id="stats-status" class="empty" role="status">正在载入…</div>
+  <div id="stats-day" hidden>
+   <div class="stats-summary" id="stats-summary"></div>
+   <section>
+    <div class="between stats-heading">
+     <h2>模型用量分析</h2>
+     <div class="pick" id="stats-metric" role="group" aria-label="用量指标">
+      <button data-value="tokens">Token</button><button data-value="cost">成本</button>
+     </div>
+    </div>
+    <div class="empty stats-panel" id="stats-trend-empty" role="status" hidden></div>
+    <div class="flow-details" id="stats-usage">
+     <div class="model-share panel">
+      <h3 id="stats-share-title">模型占比</h3>
+      <div id="stats-share" class="share-contents"></div>
+     </div>
+     <div class="stats-panel">
+      <div class="between stats-head">
+       <h3 id="stats-trend-title"></h3>
+       <button class="link" id="back-all-models" hidden>← 全部模型</button>
+       <small id="stats-interval"></small>
+      </div>
+      <div class="stats-plot"><canvas id="chart-model-bars" aria-label="各模型用量趋势"></canvas></div>
+     </div>
+    </div>
+   </section>
+   <section>
+    <div class="stats-heading"><h2>模型性能分析</h2></div>
+    <div class="flow-details">
+     <div class="stats-panel">
+      <div class="between stats-head">
+       <h3>解码速度</h3>
+       <div class="pick" id="tps-scale" role="group" aria-label="解码速度刻度">
+        <button data-value="linear">线性</button><button data-value="log">对数</button>
+       </div>
+      </div>
+      <div id="stats-speed"></div>
+     </div>
+     <div class="stats-panel">
+      <div class="between stats-head">
+       <h3>Token 构成</h3>
+       <div class="row stats-model">
+        <small id="model-detail-hitrate"></small>
+        <select id="model-detail-select" aria-label="选择模型"></select>
+       </div>
+      </div>
+      <div class="stats-plot"><canvas id="chart-model-detail" aria-label="模型 Token 构成"></canvas></div>
+      <div class="empty" id="stats-detail-empty" hidden>今日暂无 Token 用量</div>
+     </div>
+    </div>
+   </section>
+  </div>
+  <section>
+   <div class="between stats-heading"><h2>接入点统计</h2><small id="stats-endpoint-count"></small></div>
+   <div id="card-list"></div>
+  </section>
+ </div>
  <div id="requests-view" class="other request-log" hidden>
     <div class="between title"><h1>请求明细</h1><button class="link" id="requests-back"></button></div>
     <div class="requests-filters" id="requests-filters"></div>
@@ -241,12 +229,12 @@ let serverInfo = null;      // /admin/api/server 响应（api_key 哨兵，生�
 let expanded = new Set();
 let currentTab = "overview";
 let modelsSort = { key: "default", dir: "asc" };   // 模型页排序：default=接入点列表顺序
-let statsData = null;        // /admin/api/stats/day 响应
-let selectedModel = null;    // 下钻模型名，null = 全部
-let bucketed = [];           // statsData.minutes 自适应合并后的桶
-let bucketWidthMin = 1;      // 当前桶宽（分钟），1 = 原始逐分钟
-let statsCharts = [];        // 活着的 Chart 实例
-let cardStates = [];         // [{baseUrl, date, models, modelsAll, data, chart}]
+let statsData = null;
+let statsMetric = "tokens";
+let selectedModel = null;       // 用量趋势下钻；性能区可独立选择模型
+let tpsLogScale = null;
+let statsPalette = [];
+let cardStates = [];
 let requestsState = { baseUrl: "", model: "", from: "", to: "", limit: 50 };
 
 async function api(method, url, body, signal) {
@@ -1303,19 +1291,6 @@ function escapeHtml(s) {
   ));
 }
 
-const PALETTE = ["#2563eb", "#16a34a", "#f59e0b", "#dc2626", "#8b5cf6", "#06b6d4", "#ec4899", "#84cc16"];
-
-function color(i) { return PALETTE[i % PALETTE.length]; }
-
-function fmtMinute(ts) {
-  const d = new Date(ts * 1000);
-  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
-}
-
-function totalTokensOf(t) {
-  return (t.input || 0) + (t.cache_read || 0) + (t.cache_write || 0) + (t.output || 0);
-}
-
 // PROMPTS-START
 // 模型行「系统提示词」列与注入按钮文案：模板名优先（模板生效时展示模板名）。
 // Tested by tests/prompt_template_test.mjs.
@@ -1492,424 +1467,265 @@ function bucketLabel(ts, widthMin) {
 }
 // BUCKETING-END
 
-function fmtTokens(n) {
-  if (n > 1e18) return (n / 1e18).toFixed(2) + "E";   // > 1E: 2 decimals
-  if (n > 1e6) return (n / 1e6).toFixed(1) + "M";      // > 1M: 1 decimal
-  return String(n);
-}
-
 function todayStr() {
   const d = new Date();
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 }
 
 function destroyStatsCharts() {
-  statsCharts.forEach(c => c.destroy());
-  statsCharts = [];
+  for (const canvas of document.querySelectorAll("#stats-day canvas")) Chart.getChart(canvas)?.destroy();
 }
 
-let statsVersion = 0;
 async function loadStatsTop() {
-  const view = fetchId, version = ++statsVersion;
-  try {
-    const data = await api("GET", "/admin/api/stats/day?date=" + encodeURIComponent(todayStr()));
-    if (view !== fetchId || version !== statsVersion) return;
-    statsData = data;
-  } catch (err) {
-    if (view !== fetchId || version !== statsVersion) return;
-    toast(err.message, "error");
-    return;
-  }
-  renderStatsTop();
-  loadModelTps(version);
-}
-
-async function loadModelTps(version) {
   const view = fetchId;
-  let tpsData;
+  const date = todayStr();
+  const css = getComputedStyle($("#stats-view"));
+  statsPalette = ["ice", "lilac", "mint", "amber"].map(k => css.getPropertyValue("--flow-" + k).trim()).concat(palette);
+  $("#stats-date").textContent = " · " + date;
+  $("#stats-refresh").innerHTML = icon("refresh") + "刷新";
+  $("#stats-day").hidden = true;
+  $("#stats-status").hidden = false;
+  $("#stats-status").textContent = "正在载入…";
+  $("#card-list").replaceChildren();
+  $("#stats-endpoint-count").textContent = "";
+  const speed = api("GET", "/admin/api/stats/model-tps?date=" + date).catch(() => null);
+  let day;
   try {
-    tpsData = await api("GET", "/admin/api/stats/model-tps?date=" + encodeURIComponent(todayStr()));
+    day = await api("GET", "/admin/api/stats/day?date=" + date);
   } catch (err) {
-    if (view !== fetchId || version !== statsVersion) return;
-    toast(err.message, "error");
+    if (view !== fetchId) return;
+    $("#stats-status").textContent = "统计暂不可用 · " + err.message;
+  }
+  if (view !== fetchId) return;
+  statsData = null;
+  if (day) renderStatsTop(day);
+  loadCards();
+  const rows = await speed;
+  if (view !== fetchId || !statsData) return;
+  statsData.speed = rows;
+  renderModelTps();
+}
+
+function renderStatsTop(data) {
+  const width = pickBucketWidth(data.minutes.length);
+  const bucketed = bucketMinutes(data.minutes, { forceWidth: width });
+  if (!data.models.includes(selectedModel)) selectedModel = null;
+  statsData = analyzeDay(data.models, bucketed);
+  statsData.labels = statsData.points.map(p => bucketLabel(p.ts, width));
+  $("#stats-interval").textContent = `每 ${width} 分钟`;
+  $("#stats-status").hidden = true;
+  $("#stats-day").hidden = false;
+  renderStatsSummary();
+  const sel = $("#model-detail-select");
+  const previous = sel.value;
+  sel.replaceChildren(...data.models.map(name => new Option(name, name)));
+  if (data.models.includes(previous)) sel.value = previous;
+  sel.hidden = !data.models.length;
+  renderMetric();
+  $("#stats-speed").textContent = "正在载入…";
+  $("#tps-scale").hidden = true;
+  renderModelDetail();
+}
+
+function statsInk(index) {
+  return statsPalette[index % statsPalette.length];
+}
+
+function statsSpark(values) {
+  if (values.length < 2) return "";
+  const peak = Math.max(...values) || 1;
+  const step = Math.ceil(values.length / 32);
+  const samples = [];
+  for (let i = 0; i < values.length; i += step) {
+    samples.push(Math.round(24 * Math.max(...values.slice(i, i + step)) / peak));
+  }
+  const d = flowPath(samples, 96);
+  return `<svg class="stats-spark" viewBox="0 0 100 32" aria-hidden="true" preserveAspectRatio="none">
+    <g transform="translate(1 28)"><path d="${d} V3 H0 Z" fill="currentColor" opacity=".1"/>
+    <path d="${d}" fill="none" stroke="currentColor" stroke-width="1.4" vector-effect="non-scaling-stroke"/>
+    <circle cx="96" cy="${-samples.at(-1)}" r="2" fill="currentColor"/></g></svg>`;
+}
+
+function renderStatsSummary() {
+  const { total, models, points } = statsData;
+  const metrics = [
+    ["stack", "Token 用量", "tokens", compact(total.tokens), num(total.tokens)],
+    ["dollar", "预估成本", "cost", money(total.cost, 4), money(total.cost, 6)],
+    ["cycle", "缓存命中率", "hit", percent(total.hit)],
+    ["cube", "活跃模型", "active", num(models.length)],
+  ];
+  $("#stats-summary").innerHTML = metrics.map(([symbol, label, key, value, title], i) =>
+    `<div style="--ink:${statsInk(i)}"><span>${icon(symbol, 15)}${label}</span>
+      <strong title="${title ?? value}">${value}</strong>${statsSpark(points.map(p => p[key] ?? 0))}</div>`
+  ).join("");
+}
+
+function showPick(id, value) {
+  for (const btn of document.querySelectorAll(id + " button")) {
+    const active = btn.dataset.value === value;
+    btn.classList.toggle("on", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
+}
+
+function renderMetric(updateShare = true) {
+  const cost = statsMetric === "cost";
+  const { shares, focus, trend } = metricView(statsData, statsMetric, selectedModel);
+  const canvas = $("#chart-model-bars");
+  Chart.getChart(canvas)?.destroy();
+  showPick("#stats-metric", statsMetric);
+  $("#stats-usage").hidden = !shares.length;
+  $("#stats-trend-empty").hidden = !!shares.length;
+  if (!shares.length) {
+    $("#stats-trend-empty").textContent = !statsData.points.length ? "今日暂无请求" : cost ? "今日暂无已计成本" : "今日暂无 Token 用量";
     return;
   }
-  if (view === fetchId && version === statsVersion) renderModelTps(tpsData);
+  const title = $("#stats-trend-title");
+  title.textContent = (focus ? focus.name + " · " : "") + (cost ? "成本趋势" : "Token 用量趋势");
+  title.title = title.textContent;
+  canvas.setAttribute("aria-label", title.textContent);
+  $("#back-all-models").hidden = !focus;
+  statsChart(canvas, statsData.labels, trend, { cost, legend: false, drill: !focus });
+  $("#stats-share-title").textContent = cost ? "模型成本占比" : "模型 Token 占比";
+  if (updateShare) renderStatsShare(shares, cost);
+  for (const btn of document.querySelectorAll("#stats-share button")) {
+    btn.setAttribute("aria-pressed", String(Number(btn.dataset.index) === focus?.index));
+  }
 }
 
-let tpsLogScale = null;   // null = 首次渲染时按数据离散度自动选择（最大/最小 ≥ 8 倍用对数）
-let lastTpsRows = null;   // 缓存最近一次数据，切换刻度时原地重绘，不重新请求
-
-// 条端直接标注数值：对数刻度下条长不再与数值成正比，数值必须直接可见（不依赖 tooltip）
-const tpsValueLabels = {
-  id: "tpsValueLabels",
-  afterDatasetsDraw(chart) {
-    const meta = chart.getDatasetMeta(0);
-    if (!meta) return;
-    const data = chart.data.datasets[0].data;
-    const { ctx } = chart;
-    ctx.save();
-    ctx.font = "11px -apple-system, 'PingFang SC', 'Segoe UI', sans-serif";
-    ctx.fillStyle = Chart.defaults.color;   // 次要文字色（--muted），标签不使用系列色
-    ctx.textAlign = "left";
-    ctx.textBaseline = "middle";
-    for (let i = 0; i < meta.data.length; i++) {
-      const bar = meta.data[i];
-      if (!bar) continue;
-      const v = data[i];
-      ctx.fillText(v >= 10 ? String(Math.round(v)) : v.toFixed(1), bar.x + 6, bar.y);
-    }
-    ctx.restore();
-  },
-};
-
-function nice125Above(v) {
-  const e = Math.floor(Math.log10(v));
-  for (const ee of [e, e + 1]) {
-    for (const m of [1, 2, 5]) {
-      const c = m * Math.pow(10, ee);
-      if (c >= v) return c;
-    }
-  }
-  return Math.pow(10, e + 1);
-}
-
-function tpsScaleConfig(rows) {
-  if (!tpsLogScale) {
-    return { beginAtZero: true, title: { display: true, text: "tokens/s" } };
-  }
-  const vals = rows.map(r => r.tps);
-  const minVal = Math.min(...vals);
-  const maxVal = Math.max(...vals);
-  return {
-    type: "logarithmic",
-    // 基线取最小值之下最近的 10 的幂，最短条仍有可读长度；上限取 1/2/5 序列留出条端标签空间
-    min: Math.pow(10, Math.ceil(Math.log10(minVal > 0 ? minVal : 1)) - 1),
-    max: nice125Above(maxVal),
-    afterBuildTicks: (scale) => {
-      const ticks = [];
-      for (let e = Math.floor(Math.log10(scale.min)); e <= Math.ceil(Math.log10(scale.max)); e++) {
-        for (const m of [1, 2, 5]) {
-          const v = m * Math.pow(10, e);
-          if (v >= scale.min * 0.999 && v <= scale.max * 1.001) ticks.push({ value: v });
-        }
-      }
-      if (ticks.length) scale.ticks = ticks;
-    },
-    title: { display: true, text: "tokens/s（对数刻度）" },
+function renderStatsShare(shares, cost) {
+  const total = statsData.total[statsMetric];
+  const share = $("#stats-share");
+  const amount = cost ? money(total) : compact(total);
+  const titles = shares.map(m => {
+    const value = statsData.models[m.index][statsMetric];
+    return `${escapeHtml(m.name)} · ${cost ? money(value, 6) : num(value) + " Token"} · ${percent(m.share)}`;
+  });
+  let end = 0;
+  const arcs = shares.map((m, i) => {
+    const start = end;
+    end += m.share * 100;
+    const gap = shares.length === 1 ? 0 : Math.min(0.5, m.share * 20);
+    return `<circle data-index="${m.index}" cx="50" cy="50" r="45" pathLength="100" stroke="${statsInk(m.index)}"
+      stroke-dasharray="${end - start - gap} 100" stroke-dashoffset="${-start}"><title>${titles[i]}</title></circle>`;
+  });
+  share.innerHTML = `<div class="share-ring">
+    <svg viewBox="0 0 100 100" aria-hidden="true"><g transform="rotate(-90 50 50)" fill="none" stroke-width="10">${arcs.join("")}</g></svg>
+    <div><strong title="${cost ? money(total, 6) : num(total)}">${amount}</strong><small>${cost ? "USD" : "Tokens"}</small></div></div>
+    <div class="share-labels">${shares.map((m, i) => `<button data-index="${m.index}" title="${titles[i]}" style="--ink:${statsInk(m.index)}">
+      <i></i><span>${escapeHtml(m.name)}</span><b>${percent(m.share)}</b></button>`).join("")}</div>`;
+  share.onclick = e => {
+    const target = e.target.closest("[data-index]");
+    if (target) selectModel(statsData.models[target.dataset.index].name);
   };
 }
 
-function updateTpsScaleBtn() {
-  const btn = document.getElementById("tps-scale-btn");
-  if (btn) btn.textContent = "刻度：" + (tpsLogScale ? "对数" : "线性");
-}
-
-function renderModelTps(rows) {
-  lastTpsRows = rows;
-  const el = document.getElementById("chart-model-tps");
-  const empty = document.getElementById("empty-model-tps");
-  // Destroy previous instance on this canvas
-  const existing = statsCharts.find(c => c.canvas && c.canvas.id === "chart-model-tps");
-  if (existing) { existing.destroy(); statsCharts = statsCharts.filter(c => c !== existing); }
-  if (!rows || rows.length === 0) {
-    if (el) el.style.display = "none";
-    if (empty) empty.style.display = "";
-    return;
-  }
-  if (tpsLogScale === null) {
-    const vals = rows.map(r => r.tps);
-    tpsLogScale = Math.max(...vals) / Math.min(...vals) >= 8;   // 离散 ≥ 8 倍时对数刻度让短条可读
-  }
-  updateTpsScaleBtn();
-  if (el) el.style.display = "";
-  if (empty) empty.style.display = "none";
-  statsCharts.push(new Chart(el, {
-    type: "bar",
-    data: {
-      labels: rows.map(r => r.model),
-      datasets: [{
-        label: "解码 TPS",
-        data: rows.map(r => r.tps),
-        // 颜色跟随模型（与上方占比图一致），不跟随 TPS 排名
-        backgroundColor: rows.map((r, i) => {
-          const idx = statsData && statsData.models ? statsData.models.indexOf(r.model) : -1;
-          return color(idx >= 0 ? idx : i);
-        }),
-        borderRadius: 4,        // 只圆数据端（borderSkipped 默认跳过基线端）
-        maxBarThickness: 30,    // 细条形 + 条间留白
-        barPercentage: 0.7,
-      }],
-    },
-    options: {
-      indexAxis: "y",   // horizontal bars
-      maintainAspectRatio: false,   // canvas fills the card (card height = grid row height)
-      layout: { padding: { right: 40 } },   // 给条端数值标签留空间
-      onClick: (_e, elements) => {
-        if (elements.length === 0) return;
-        const model = rows[elements[0].index].model;
-        const sel = document.getElementById("model-detail-select");
-        if (sel && statsData && statsData.models.includes(model)) {
-          sel.value = model;
-          renderModelDetail(model);
-        }
-      },
-      scales: {
-        x: tpsScaleConfig(rows),
-      },
-      plugins: {
-        legend: { display: false },
-        title: { display: true, text: "模型解码速度（最近 5 次有效请求的中位数）· 点击查看 token 构成" },
-        tooltip: {
-          callbacks: {
-            label: (ctx) => {
-              const r = rows[ctx.dataIndex];
-              const ttft = r.avg_ttft_ms === null ? "未知"
-                : (r.avg_ttft_ms >= 1000 ? (r.avg_ttft_ms / 1000).toFixed(2) + " s"
-                                         : Math.round(r.avg_ttft_ms) + " ms");
-              return [(Math.round(ctx.parsed.x * 10) / 10) + " tokens/s",
-                      "TTFT 中位数: " + ttft,
-                      "采样: 最近 " + r.samples + " 次"];
-            },
-          },
-        },
-      },
-    },
-    plugins: [tpsValueLabels],
-  }));
-}
-
-function setChartEmpty(chartId, emptyId, isEmpty) {
-  const canvas = document.getElementById(chartId);
-  const empty = document.getElementById(emptyId);
-  if (canvas) canvas.style.display = isEmpty ? "none" : "";
-  if (empty) empty.style.display = isEmpty ? "" : "none";
-}
-
-function renderStatsTop() {
-  destroyStatsCharts();
-  const isEmpty = !statsData || statsData.minutes.length === 0;
-  setChartEmpty("chart-pie", "empty-pie", isEmpty);
-  setChartEmpty("chart-model-bars", "empty-model-bars", isEmpty);
-  setChartEmpty("chart-cost-pie", "empty-cost-pie", isEmpty);
-  setChartEmpty("chart-cost-bars", "empty-cost-bars", isEmpty);
-  // One bucketing pass shared by every chart on this tab: minutes merge into
-  // clock-aligned wider buckets when the bar count would exceed MAX_BUCKETS.
-  // Must run BEFORE renderModelDetail — it consumes the bucketed series.
-  bucketed = isEmpty ? [] : bucketMinutes(statsData.minutes);
-  bucketWidthMin = bucketed.length > 1
-    ? Math.round((bucketed[bucketed.length - 1].ts - bucketed[0].ts) / (bucketed.length - 1) / 60) || 1
-    : 1;
-  populateModelDetailSelect();
-  renderModelDetail(document.getElementById("model-detail-select").value);
-  if (lastTpsRows) renderModelTps(lastTpsRows);
-  if (isEmpty) return;
-  renderPie();
-  renderModelBars();
-  renderCostPie();
-  renderCostBars();
-}
-
-function renderPie() {
-  const totals = Object.create(null);
-  for (const m of bucketed) {
-    for (const [model, t] of Object.entries(m.tokens)) {
-      totals[model] = (totals[model] || 0) + totalTokensOf(t);
-    }
-  }
-  const labels = statsData.models.filter(m => totals[m]);
-  const data = labels.map(m => totals[m]);
-  const grand = data.reduce((a, b) => a + b, 0);
-  const el = document.getElementById("chart-pie");
-  statsCharts.push(new Chart(el, {
-    type: "doughnut",
-    data: {
-      labels,
-      datasets: [{ data, backgroundColor: labels.map((_, i) => color(i)), borderWidth: 0 }],
-    },
-    options: {
-      plugins: {
-        legend: { position: "right" },
-        tooltip: {
-          callbacks: {
-            label: (ctx) => ctx.label + ": " + fmtTokens(ctx.parsed) + " tokens (" + (100 * ctx.parsed / grand).toFixed(1) + "%)",
-          },
-        },
-        title: { display: true, text: "今日模型 token 占比 · 总计 " + fmtTokens(grand) + " tokens" },
-      },
-    },
-  }));
-}
-
-function renderModelBars() {
-  if (selectedModel && !statsData.models.includes(selectedModel)) selectedModel = null;
-  document.getElementById("drilldown-bar").style.display = selectedModel ? "flex" : "none";
-  const labels = bucketed.map(x => bucketLabel(x.ts, bucketWidthMin));
-  let datasets;
-  let title;
-  const per = bucketWidthMin > 1 ? "每 " + bucketWidthMin + " 分钟" : "逐分钟";
+function selectModel(name) {
+  selectedModel = selectedModel === name ? null : name;
   if (selectedModel) {
-    title = selectedModel + " · " + per + " token 构成";
-    datasets = [
-      { label: "输入（未命中）", data: bucketed.map(x => (x.tokens[selectedModel] || {}).input || 0), backgroundColor: color(0), stack: "s" },
-      { label: "输入（缓存命中）", data: bucketed.map(x => (x.tokens[selectedModel] || {}).cache_read || 0), backgroundColor: color(1), stack: "s" },
-      { label: "缓存写入", data: bucketed.map(x => (x.tokens[selectedModel] || {}).cache_write || 0), backgroundColor: color(2), stack: "s" },
-      { label: "输出", data: bucketed.map(x => (x.tokens[selectedModel] || {}).output || 0), backgroundColor: color(3), stack: "s" },
-    ];
-  } else {
-    title = per + "各模型 token 用量";
-    datasets = statsData.models.map((model, i) => ({
-      label: model,
-      data: bucketed.map(x => totalTokensOf(x.tokens[model] || {})),
-      backgroundColor: color(i),
-      stack: "s",
-    }));
+    $("#model-detail-select").value = name;
+    renderModelDetail();
   }
-  const el = document.getElementById("chart-model-bars");
-  statsCharts.push(new Chart(el, {
-    type: "bar",
-    data: { labels, datasets },
-    options: {
-      onClick: (_e, elements, chart) => {
-        if (!selectedModel && elements.length > 0) {
-          const model = chart.data.datasets[elements[0].datasetIndex].label;
-          if (statsData.models.includes(model)) selectModel(model);
-        }
-      },
-      scales: {
-        x: { stacked: true, ticks: { maxTicksLimit: 24 } },
-        y: { stacked: true, title: { display: true, text: "tokens" } },
-      },
-      plugins: {
-        legend: { },
-        title: { display: true, text: title },
-      },
-    },
+  renderMetric(false);
+}
+
+function tokenParts(model) {
+  return ["input", "cache_read", "cache_write", "output"].map((k, index) => ({
+    name: ["输入（未命中）", "缓存读", "缓存写", "输出"][index],
+    index,
+    values: model.samples.map(t => t?.[k] ?? 0),
   }));
 }
 
-function selectModel(model) {
-  selectedModel = model;
-  renderStatsTop();
-}
-
-function populateModelDetailSelect() {
-  const sel = document.getElementById("model-detail-select");
-  sel.innerHTML = '<option value="">— 请选择 —</option>';
-  if (!statsData) return;
-  for (const model of statsData.models) {
-    const opt = document.createElement("option");
-    opt.value = model;
-    opt.textContent = model;
-    sel.appendChild(opt);
-  }
-  if (statsData.models.length > 0) {
-    sel.value = statsData.models.includes(selectedModel) ? selectedModel : statsData.models[0];
+function renderModelDetail() {
+  const sel = $("#model-detail-select");
+  const model = statsData.models[sel.selectedIndex];
+  sel.title = sel.value;
+  $("#model-detail-hitrate").textContent = model ? "缓存命中率 " + percent(model.hit) : "";
+  const canvas = $("#chart-model-detail");
+  Chart.getChart(canvas)?.destroy();
+  canvas.parentElement.hidden = !model?.tokens;
+  $("#stats-detail-empty").hidden = !!model?.tokens;
+  if (model?.tokens) statsChart(canvas, statsData.labels, tokenParts(model));
+  for (const row of document.querySelectorAll("#stats-speed button")) {
+    row.setAttribute("aria-pressed", String(Number(row.dataset.index) === sel.selectedIndex));
   }
 }
 
-function renderModelDetail(model) {
-  const el = document.getElementById("chart-model-detail");
-  const empty = document.getElementById("empty-model-detail");
-  const hrEl = document.getElementById("model-detail-hitrate");
-  if (!model || !statsData || !statsData.models.includes(model)) {
-    if (el) el.style.display = "none";
-    if (empty) empty.style.display = "";
-    if (hrEl) hrEl.style.display = "none";
+function renderModelTps() {
+  const rows = statsData.speed;
+  const el = $("#stats-speed");
+  $("#tps-scale").hidden = !rows?.length;
+  if (!rows?.length) {
+    el.innerHTML = `<div class="empty">${rows ? "暂无采样，需至少 5 次有效请求" : "暂时无法获取解码速度"}</div>`;
     return;
   }
-  if (el) el.style.display = "";
-  if (empty) empty.style.display = "none";
-  // Compute today's cache hit rate for this model
-  let totalInput = 0, totalCacheRead = 0, totalCacheWrite = 0;
-  for (const m of bucketed) {
-    const t = m.tokens[model] || {};
-    totalInput += t.input || 0;
-    totalCacheRead += t.cache_read || 0;
-    totalCacheWrite += t.cache_write || 0;
-  }
-  const promptSide = totalInput + totalCacheRead + totalCacheWrite;
-  const hitRate = promptSide > 0 ? (totalCacheRead / promptSide * 100).toFixed(1) : "—";
-  if (hrEl) {
-    hrEl.textContent = "缓存命中率: " + hitRate + (hitRate !== "—" ? "%" : "");
-    hrEl.style.display = "";
-  }
-  // Destroy any existing chart on this canvas
-  const existing = statsCharts.find(c => c.canvas && c.canvas.id === "chart-model-detail");
-  if (existing) { existing.destroy(); statsCharts = statsCharts.filter(c => c !== existing); }
-  const labels = bucketed.map(x => bucketLabel(x.ts, bucketWidthMin));
-  const datasets = [
-    { label: "输入（未命中）", data: bucketed.map(x => (x.tokens[model] || {}).input || 0), backgroundColor: color(0), stack: "s" },
-    { label: "输入（缓存命中）", data: bucketed.map(x => (x.tokens[model] || {}).cache_read || 0), backgroundColor: color(1), stack: "s" },
-    { label: "缓存写入", data: bucketed.map(x => (x.tokens[model] || {}).cache_write || 0), backgroundColor: color(2), stack: "s" },
-    { label: "输出", data: bucketed.map(x => (x.tokens[model] || {}).output || 0), backgroundColor: color(3), stack: "s" },
-  ];
-  const per = bucketWidthMin > 1 ? "每 " + bucketWidthMin + " 分钟" : "逐分钟";
-  statsCharts.push(new Chart(el, {
-    type: "bar",
-    data: { labels, datasets },
-    options: {
-      scales: { x: { stacked: true, ticks: { maxTicksLimit: 24 } }, y: { stacked: true, title: { display: true, text: "tokens" } } },
-      plugins: { title: { display: true, text: model + " · " + per + " token 构成" } },
-    },
-  }));
+  const values = rows.map(r => r.tps);
+  tpsLogScale ??= Math.max(...values) / Math.min(...values) >= 8;
+  showPick("#tps-scale", tpsLogScale ? "log" : "linear");
+  const widths = tpsWidths(values, tpsLogScale);
+  el.innerHTML = `<div class="speed-row"><span>模型</span><span>TTFT</span><span>Token/s</span></div>
+    <div class="speed-items">${rows.map((r, i) => {
+      const index = statsData.models.findIndex(m => m.name === r.model);
+      return `<button class="speed-row" data-index="${index}" ${index < 0 ? "disabled" : ""}
+        title="${escapeHtml(r.model)} · 最近 ${r.samples} 次有效请求" style="--ink:${statsInk(index < 0 ? i : index)}"
+        aria-pressed="${r.model === $("#model-detail-select").value}">
+        <span>${escapeHtml(r.model)}</span><span>${latency(r)}</span><b>${tpsText(r)}</b>
+        <i class="track"><i style="width:${widths[i]}%"></i></i>
+      </button>`;
+    }).join("")}</div><small>最近 ${rows[0].samples} 次有效请求的中位数</small>`;
+  el.onclick = e => {
+    const row = e.target.closest("button");
+    if (!row) return;
+    $("#model-detail-select").selectedIndex = Number(row.dataset.index);
+    renderModelDetail();
+  };
 }
 
-function renderCostPie() {
-  const totals = Object.create(null);
-  for (const m of bucketed) {
-    for (const [model, cost] of Object.entries(m.costs)) {
-      totals[model] = (totals[model] || 0) + cost;
-    }
+// All three time series use the same grid, tooltip precision and theme colors.
+function statsChart(canvas, labels, series, { cost = false, legend = true, drill = false, rates } = {}) {
+  const css = getComputedStyle(canvas);
+  const ink = css.getPropertyValue("--text").trim();
+  const ctx = canvas.getContext("2d");
+  const datasets = series.map(({ name, values, index }) => {
+    const color = statsInk(index);
+    const gradient = ctx.createLinearGradient(0, 0, 0, canvas.parentElement.clientHeight);
+    gradient.addColorStop(0, color);
+    gradient.addColorStop(1, color + "bb");
+    return { label: name, data: values, backgroundColor: gradient, hoverBackgroundColor: color,
+      borderRadius: 3, maxBarThickness: 40, yAxisID: "y" };
+  });
+  const scales = {
+    x: { stacked: true, grid: { display: false }, ticks: { maxTicksLimit: 8, maxRotation: 0, font: { size: 11 } } },
+    y: { stacked: true, beginAtZero: true, border: { display: false },
+      grid: { color: css.getPropertyValue("--flow-grid").trim() },
+      ticks: { maxTicksLimit: 5, font: { size: 11 }, callback: v => cost ? money(v, 4) : compact(v).replace(/\.0+(?=[KM])/, "") } },
+  };
+  if (rates) {
+    datasets.push({ type: "line", label: "缓存命中率", data: rates, borderColor: ink, backgroundColor: ink,
+      borderWidth: 1.5, pointRadius: rates.length === 1 ? 3 : 0, order: -1, yAxisID: "rate" });
+    scales.rate = { position: "right", min: 0, max: 100, grid: { display: false },
+      ticks: { maxTicksLimit: 5, callback: v => v + "%", font: { size: 11 } } };
   }
-  const labels = statsData.models.filter(m => totals[m]);
-  const data = labels.map(m => totals[m]);
-  const grand = data.reduce((a, b) => a + b, 0);
-  const el = document.getElementById("chart-cost-pie");
-  statsCharts.push(new Chart(el, {
-    type: "doughnut",
-    data: {
-      labels,
-      datasets: [{ data, backgroundColor: labels.map((_, i) => color(i)), borderWidth: 0 }],
-    },
+  return new Chart(canvas, {
+    type: "bar", data: { labels, datasets },
     options: {
+      maintainAspectRatio: false,
+      animation: matchMedia("(prefers-reduced-motion: reduce)").matches ? false : { duration: 300 },
+      scales,
+      onClick: (_e, hits) => { if (drill && hits.length) selectModel(series[hits[0].datasetIndex].name); },
       plugins: {
-        legend: { position: "right" },
-        tooltip: {
-          callbacks: {
-            label: (ctx) => ctx.label + ": $" + ctx.parsed.toFixed(4) + " (" + (100 * ctx.parsed / grand).toFixed(1) + "%)",
-          },
+        legend: { display: legend, position: "bottom", labels: { usePointStyle: true, boxWidth: 7, boxHeight: 7, padding: 14 } },
+        tooltip: { mode: "index", intersect: false, padding: 10, cornerRadius: 8, usePointStyle: true,
+          callbacks: { label: c => {
+            const v = c.parsed.y;
+            const value = c.dataset.yAxisID === "rate" ? v.toFixed(1) + "%" : cost ? money(v, 6) : num(v);
+            return ` ${c.dataset.label}  ${value}`;
+          } },
         },
-        title: { display: true, text: "今日各模型开销占比 · 总计 $" + grand.toFixed(4) },
       },
     },
-  }));
-}
-
-function renderCostBars() {
-  const labels = bucketed.map(x => bucketLabel(x.ts, bucketWidthMin));
-  const datasets = statsData.models.map((model, i) => ({
-    label: model,
-    data: bucketed.map(x => x.costs[model] || 0),
-    backgroundColor: color(i),
-    stack: "s",
-  }));
-  const per = bucketWidthMin > 1 ? "每 " + bucketWidthMin + " 分钟" : "逐分钟";
-  const el = document.getElementById("chart-cost-bars");
-  statsCharts.push(new Chart(el, {
-    type: "bar",
-    data: { labels, datasets },
-    options: {
-      scales: {
-        x: { stacked: true, ticks: { maxTicksLimit: 24 } },
-        y: { stacked: true, title: { display: true, text: "USD" } },
-      },
-      plugins: {
-        legend: { position: "right" },
-        title: { display: true, text: per + "各模型开销 (USD)" },
-      },
-    },
-  }));
+  });
 }
 
 function escapeAttr(s) {
@@ -1917,234 +1733,141 @@ function escapeAttr(s) {
 }
 
 const cardFilters = new Map();
-async function loadCards() {
-  const view = fetchId;
-  let eps;
-  try {
-    eps = await api("GET", "/admin/api/endpoints");
-  } catch (err) {
-    toast(err.message, "error");
+const cardExpansion = new Map();
+
+function loadCards() {
+  const container = $("#card-list");
+  $("#stats-endpoint-count").textContent = `${endpoints.length} 个接入点`;
+  if (!endpoints.length) {
+    container.innerHTML = '<div class="empty">暂无接入点</div>';
     return;
   }
-  if (view !== fetchId) return;
-  const container = document.getElementById("card-list");
-  for (const card of cardStates) {
-    if (card.chart) { card.chart.destroy(); card.chart = null; }
-  }
-  container.innerHTML = "";
-  cardStates = eps.map(ep => ({
-    baseUrl: ep.base_url,
-    from: cardFilters.get(ep.base_url)?.from || todayStr(),
-    to: cardFilters.get(ep.base_url)?.to || todayStr(),
-    models: (cardFilters.get(ep.base_url)?.models || []).filter(name => ep.models.some(m => m.name === name)),
-    modelsAll: ep.models.map(m => m.name),
-    data: null,
-    chart: null,
-    granularity: "minute",
-  }));
-  for (const card of cardStates) {
-    if (view !== fetchId) return;
-    container.appendChild(renderCardShell(card));
-    await refreshCard(card);
+  container.innerHTML = `<div class="endpoint-summary endpoint-titles">
+    <span>接入点</span><span>Token 用量</span><span>预估成本</span><span>缓存命中率</span><span>用量趋势</span></div>`;
+  cardStates = endpoints.map(ep => {
+    const filter = cardFilters.get(ep.base_url);
+    const names = ep.models.map(m => m.name);
+    return {
+      baseUrl: ep.base_url,
+      from: filter?.from || todayStr(), to: filter?.to || todayStr(),
+      models: (filter?.models || []).filter(name => names.includes(name)),
+      modelsAll: names,
+    };
+  });
+  for (const [index, card] of cardStates.entries()) {
+    container.appendChild(renderCardShell(card, index));
+    refreshCard(card);
   }
 }
 
-function computeGranularity(card) {
-  const hours = (new Date(card.to).getTime() - new Date(card.from).getTime()) / 3600000;
-  if (hours <= 24) card.granularity = "minute";
-  else if (hours <= 72) card.granularity = "hour";
-  else card.granularity = "day";
-}
-
-function renderCardShell(card) {
-  const div = document.createElement("div");
-  div.className = "card-row";
-  div.dataset.baseUrl = card.baseUrl;
-
-  const head = document.createElement("div");
-  head.className = "card-head";
-
-  const url = document.createElement("span");
-  url.className = "url";
-  url.textContent = card.baseUrl;
-  head.appendChild(url);
-
-  const timeWrap = document.createElement("span");
-  timeWrap.style.cssText = "display:inline-flex;align-items:center;gap:6px;white-space:nowrap;";
-  const tLabel = document.createElement("span");
-  tLabel.style.cssText = "font-size:13px;color:var(--muted);";
-  tLabel.textContent = "时间";
-  const fromInput = document.createElement("input");
-  fromInput.type = "date";
-  fromInput.value = card.from;
-  fromInput.title = "开始日期";
-  fromInput.addEventListener("change", () => { card.from = fromInput.value; computeGranularity(card); refreshCard(card); });
-  const sep = document.createElement("span");
-  sep.style.cssText = "color:var(--muted);";
-  sep.textContent = "~";
-  const toInput = document.createElement("input");
-  toInput.type = "date";
-  toInput.value = card.to;
-  toInput.title = "结束日期";
-  toInput.addEventListener("change", () => { card.to = toInput.value; computeGranularity(card); refreshCard(card); });
-  timeWrap.append(tLabel, fromInput, sep, toInput);
-  head.appendChild(timeWrap);
-
-  const modelSel = document.createElement("select");
-  modelSel.multiple = true;
-  modelSel.size = 1;
-  modelSel.title = "模型多选（空 = 全部）";
-  for (const m of card.modelsAll) {
-    const opt = document.createElement("option");
-    opt.value = m;
-    opt.textContent = m;
-    opt.selected = card.models.includes(m);
-    modelSel.appendChild(opt);
-  }
-  modelSel.addEventListener("change", () => {
-    card.models = Array.from(modelSel.selectedOptions).map(o => o.value);
+function renderCardShell(card, index) {
+  const el = document.createElement("details");
+  card.el = el;
+  el.className = "stats-endpoint";
+  el.innerHTML = `<summary class="endpoint-summary">
+    <span class="stats-host" title="${escapeAttr(card.baseUrl)}">${icon("server")}<span>${escapeHtml(endpointLabel(card.baseUrl))}</span></span>
+    <span class="endpoint-values"><small>正在读取…</small></span><i class="stats-chevron"></i>
+   </summary>
+   <div class="endpoint-body-stats">
+    <div class="between">
+     <div class="row wrap stats-filters">
+      <div class="rangebox"><input type="date" aria-label="开始日期" value="${card.from}"><small>至</small>
+       <input type="date" aria-label="结束日期" value="${card.to}"></div>
+      ${modelDropdown(card.modelsAll, "stats-models-" + index)}
+      <button class="btn refresh-card">${icon("refresh")}刷新</button>
+     </div>
+     <button class="link card-requests">请求明细 ${icon("arrow", 14)}</button>
+    </div>
+    <div class="empty" role="status">正在读取…</div>
+    <div class="stats-plot" hidden><canvas aria-label="接入点用量与缓存命中率"></canvas></div>
+   </div>`;
+  card.canvas = el.querySelector("canvas");
+  const [from, to] = el.querySelectorAll("input[type=date]");
+  from.onchange = to.onchange = () => {
+    card.from = from.value;
+    card.to = to.value;
+    refreshCard(card);
+  };
+  bindModelDropdown(el.querySelector(".model-filter"), card.models, selected => {
+    card.models = selected;
     refreshCard(card);
   });
-  head.appendChild(modelSel);
-
-  const refreshBtn = document.createElement("button");
-  refreshBtn.textContent = "刷新";
-  refreshBtn.addEventListener("click", (e) => { e.stopPropagation(); refreshCard(card); });
-  head.appendChild(refreshBtn);
-
-  const sums = document.createElement("div");
-  sums.className = "card-sums";
-  card.sums = sums;
-  head.appendChild(sums);
-
-  const chartWrap = document.createElement("div");
-  const canvas = document.createElement("canvas");
-  card.canvas = canvas;
-  chartWrap.appendChild(canvas);
-
-  div.appendChild(head);
-  div.appendChild(chartWrap);
-  div.addEventListener("click", (e) => {
-    if (e.target.closest("select, input, button")) return;
+  el.querySelector(".refresh-card").onclick = () => refreshCard(card);
+  el.querySelector(".card-requests").onclick = card.canvas.onclick = () =>
     openRequests(card.baseUrl, card.from, card.to, card.models);
-  });
-  return div;
+  el.ontoggle = e => {
+    if (e.target !== el) return;
+    cardExpansion.set(card.baseUrl, el.open);
+    renderCardChart(card);
+  };
+  return el;
 }
 
 async function refreshCard(card) {
   const token = card.token = Symbol();
-  if (card.chart) { card.chart.destroy(); card.chart = null; }
-  card.sums.textContent = "正在读取…";
-  if (!card.from || !card.to || card.to < card.from) {
-    card.sums.textContent = "请选择有效的起止日期";
+  const values = card.el.querySelector(".endpoint-values");
+  const status = card.el.querySelector(".empty");
+  card.data = null;
+  renderCardChart(card);
+  values.textContent = status.textContent = "正在读取…";
+  const valid = card.from && card.to && card.to >= card.from;
+  card.el.querySelector(".card-requests").disabled = !valid;
+  if (!valid) {
+    values.textContent = status.textContent = "请选择有效的起止日期";
     return;
   }
-  cardFilters.set(card.baseUrl, {from:card.from, to:card.to, models:card.models});
+  cardFilters.set(card.baseUrl, { from: card.from, to: card.to, models: card.models });
+  const hours = (new Date(card.to) - new Date(card.from)) / 3600000;
+  const granularity = hours <= 24 ? "minute" : hours <= 72 ? "hour" : "day";
+  const params = new URLSearchParams({ from: card.from, to: card.to, base_url: card.baseUrl, granularity });
+  for (const model of card.models) params.append("model", model);
   try {
-    computeGranularity(card);
-    const params = new URLSearchParams({ from: card.from, to: card.to, base_url: card.baseUrl, granularity: card.granularity });
-    for (const model of card.models) params.append("model", model);
-    const result = await api("GET", "/admin/api/stats/endpoints?" + params.toString());
+    const result = await api("GET", "/admin/api/stats/endpoints?" + params);
     if (card.token !== token || !cardStates.includes(card)) return;
     card.data = result;
   } catch (err) {
     if (card.token !== token || !cardStates.includes(card)) return;
-    card.sums.textContent = "统计暂不可用";
-    toast(err.message, "error");
+    values.textContent = "统计暂不可用";
+    status.textContent = err.message;
     return;
   }
-  const sumsEl = card.sums;
-  if (sumsEl) {
-    const fmt = n => (n || 0).toLocaleString();
-    // 卡片仅展示总量级指标；分项（输入/缓存读/写/输出）在使用明细页顶栏
-    sumsEl.innerHTML =
-      "总 token: <b>" + fmt(card.data.total_tokens) + "</b>" +
-      " · 总金额: <b>$" + (card.data.total_cost || 0).toFixed(4) + "</b>" +
-      " · 总命中率: <b>" + ((card.data.cache_hit_rate || 0) * 100).toFixed(1) + "%</b>";
-  }
-  renderCardChart(card);
+  const data = card.data;
+  card.series = endpointSeries(data.minutes, granularity, MAX_BUCKETS);
+  const active = card.series.length > 0;
+  const prompt = data.total_input + data.total_cache_read + data.total_cache_write;
+  values.innerHTML = `<span title="${num(data.total_tokens)}">${active ? compact(data.total_tokens) : "—"}</span>
+    <span title="${money(data.total_cost, 6)}">${active ? money(data.total_cost, 4) : "—"}</span>
+    <span>${prompt ? percent(data.cache_hit_rate) : "—"}</span>
+    <span>${active ? statsSpark(card.series.map(b => b.tokens)) : "暂无请求"}</span>`;
+  card.el.classList.toggle("has-data", active);
+  status.textContent = "所选时段暂无请求";
+  const open = cardExpansion.get(card.baseUrl) ?? active;
+  if (card.el.open !== open) card.el.open = open;
+  else renderCardChart(card);
 }
 
 function fmtBucket(ts, granularity) {
   const d = new Date(ts * 1000);
   if (granularity === "day") return (d.getMonth() + 1) + "/" + d.getDate();
-  if (granularity === "hour") return String(d.getMonth() + 1).padStart(2, "0") + "/" + String(d.getDate()).padStart(2, "0") + " " + String(d.getHours()).padStart(2, "0") + ":00";
-  return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  if (granularity === "hour") return bucketLabel(ts, 60);
+  return bucketLabel(ts, 1);
 }
 
 function renderCardChart(card) {
-  const canvas = card.canvas;
-  if (!canvas) return;
-  if (card.chart) { card.chart.destroy(); card.chart = null; }
-  if (!card.data || !card.data.minutes || card.data.minutes.length === 0) return;
-  const minutes = card.data.minutes;
-  const models = card.data.per_model.map(p => p.model);
-  const granularity = card.data.granularity || "minute";
-  // Build per-bucket labels and per-model series, then merge buckets when
-  // the bar count would exceed MAX_BUCKETS (same policy as the today tab).
-  const buckets = {};
-  for (const m of minutes) {
-    if (!buckets[m.ts]) buckets[m.ts] = { ts: m.ts, byModel: Object.create(null), totalInput: 0, totalCacheRead: 0, totalCacheWrite: 0 };
-    buckets[m.ts].byModel[m.model] = { input: m.input, cache_read: m.cache_read, cache_write: m.cache_write, output: m.output };
-    buckets[m.ts].totalInput += m.input;
-    buckets[m.ts].totalCacheRead += m.cache_read;
-    buckets[m.ts].totalCacheWrite += m.cache_write;
-  }
-  let sortedBuckets = Object.values(buckets).sort((a, b) => a.ts - b.ts);
-  const baseSec = { minute: 60, hour: 3600, day: 86400 }[granularity] || 60;
-  let widthSec = baseSec;
-  if (sortedBuckets.length > MAX_BUCKETS) {
-    const factor = Math.ceil(sortedBuckets.length / MAX_BUCKETS);
-    // widen to a whole multiple of the base granularity, clock-aligned
-    widthSec = factor * baseSec;
-    const merged = new Map();
-    for (const b of sortedBuckets) {
-      const key = Math.floor(b.ts / widthSec) * widthSec;
-      let acc = merged.get(key);
-      if (!acc) { acc = { ts: key, byModel: Object.create(null), totalInput: 0, totalCacheRead: 0, totalCacheWrite: 0 }; merged.set(key, acc); }
-      for (const [model, d] of Object.entries(b.byModel)) {
-        const t = acc.byModel[model] || (acc.byModel[model] = { input: 0, cache_read: 0, cache_write: 0, output: 0 });
-        t.input += d.input; t.cache_read += d.cache_read; t.cache_write += d.cache_write; t.output += d.output;
-      }
-      acc.totalInput += b.totalInput;
-      acc.totalCacheRead += b.totalCacheRead;
-      acc.totalCacheWrite += b.totalCacheWrite;
-    }
-    sortedBuckets = [...merged.values()].sort((a, b) => a.ts - b.ts);
-  }
-  const mergedGranularity = widthSec >= 86400 ? "day" : (widthSec >= 3600 ? "hour" : granularity);
-  const labels = sortedBuckets.map(b => fmtBucket(b.ts, mergedGranularity));
-  const datasets = [];
-  for (const model of models) {
-    datasets.push({
-      label: model,
-      data: sortedBuckets.map(b => {
-        const d = b.byModel[model] || {};
-        return (d.input || 0) + (d.cache_read || 0) + (d.cache_write || 0) + (d.output || 0);
-      }),
-      backgroundColor: color(models.indexOf(model)),
-      stack: "s",
-    });
-  }
-  // Cumulative hit rate per bucket
-  const hitRateData = sortedBuckets.map(b => {
-    const denom = b.totalInput + b.totalCacheRead + b.totalCacheWrite;
-    return denom > 0 ? (b.totalCacheRead / denom * 100).toFixed(1) : 0;
+  card.chart?.destroy();
+  card.chart = null;
+  const show = card.el.open && !!card.data?.minutes.length;
+  card.canvas.parentElement.hidden = !show;
+  card.el.querySelector(".empty").hidden = show;
+  if (!show || !cardStates.includes(card)) return;
+  const labels = card.series.map(b => fmtBucket(b.ts, card.data.granularity));
+  const series = card.data.per_model.map(({ model }, i) => {
+    const index = statsData?.models.findIndex(m => m.name === model) ?? -1;
+    return { name: model, index: index < 0 ? (statsData?.models.length ?? 0) + i : index,
+      values: card.series.map(b => b.byModel[model] || 0) };
   });
-  card.chart = new Chart(canvas, {
-    type: "bar",
-    data: { labels, datasets: [
-      ...datasets.map(d => ({ ...d, yAxisID: "y" })),
-      { type: "line", label: "命中率 %", data: hitRateData, borderColor: "#dc2626", backgroundColor: "transparent", tension: 0, yAxisID: "y1" },
-    ]},
-    options: {
-      scales: {
-        x: { stacked: true, ticks: { maxTicksLimit: 30 } },
-        y: { stacked: true, title: { display: true, text: "tokens" } },
-        y1: { position: "right", min: 0, max: 100, title: { display: true, text: "命中率 %" } },
-      },
-      plugins: { legend: { position: "bottom" } },
-    },
+  card.chart = statsChart(card.canvas, labels, series, {
+    rates: card.series.map(b => b.hit == null ? null : b.hit * 100),
   });
 }
 
@@ -2459,15 +2182,20 @@ document.getElementById("reload-compatibility").addEventListener("click", async 
   }
 });
 document.getElementById("tab-endpoints").addEventListener("click", () => switchTab("endpoints"));
-document.getElementById("back-all-models").addEventListener("click", () => { selectedModel = null; renderStatsTop(); });
-document.getElementById("model-detail-select").addEventListener("change", (e) => { renderModelDetail(e.target.value); });
-document.getElementById("refresh-overview-btn").addEventListener("click", () => { loadStatsTop(); });
-document.getElementById("refresh-model-detail-btn").addEventListener("click", () => { loadStatsTop(); });
-document.getElementById("tps-scale-btn").addEventListener("click", () => {
-  tpsLogScale = !tpsLogScale;
-  updateTpsScaleBtn();
-  if (lastTpsRows) renderModelTps(lastTpsRows);
-});
+document.getElementById("back-all-models").onclick = () => selectModel(null);
+document.getElementById("model-detail-select").onchange = renderModelDetail;
+document.getElementById("stats-metric").onclick = e => {
+  const key = e.target.dataset.value;
+  if (key && key !== statsMetric) {
+    statsMetric = key;
+    renderMetric();
+  }
+};
+document.getElementById("tps-scale").onclick = e => {
+  if (!e.target.dataset.value) return;
+  tpsLogScale = e.target.dataset.value === "log";
+  renderModelTps();
+};
 
 </script>
 <script src="/static/dashboard.js"></script>

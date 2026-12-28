@@ -93,7 +93,7 @@ eq("empty input yields empty output", bucketMinutes([]), []);
 // (regression: on page load the model-detail chart rendered with the initial
 // empty bucketed array — model selected, chart blank).
 {
-  const fn = html.match(/function renderStatsTop\(\) \{([\s\S]*?)\n\}/);
+  const fn = html.match(/function renderStatsTop\([^)]*\) \{([\s\S]*?)\n\}/);
   if (!fn) {
     console.log("FAIL  renderStatsTop not found in admin.html"); failed++;
   } else {

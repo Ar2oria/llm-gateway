@@ -33,17 +33,81 @@ const mark = `<svg width="30" height="30" viewBox="0 0 32 32" fill="currentColor
 function summarize(records) {
   const sum = { calls: 0, input: 0, cache_read: 0, cache_write: 0, output: 0, cost: 0, pending: 0 };
   for (const item of records) {
-    sum.calls += item.calls;
+    sum.calls += item.calls ?? 0;
     sum.input += item.input;
     sum.output += item.output;
     sum.cache_read += item.cache_read;
     sum.cache_write += item.cache_write;
-    sum.cost += item.cost;
-    sum.pending += item.pending;
+    sum.cost += item.cost ?? 0;
+    sum.pending += item.pending ?? 0;
   }
   const prompt = sum.input + sum.cache_read + sum.cache_write;
   return { ...sum, tokens: prompt + sum.output, hit: prompt ? sum.cache_read / prompt : null };
 }
+
+// The day API returns sparse model maps. Keep one index per model across
+// metrics, even if a model has no price or the speed ranking is different.
+function analyzeDay(names, buckets) {
+  const models = names.map((name, index) => {
+    const samples = buckets.map((b) => {
+      if (!Object.hasOwn(b.tokens, name)) return null;
+      const t = b.tokens[name];
+      return {
+        ...t,
+        tokens: t.input + t.cache_read + t.cache_write + t.output,
+        cost: b.costs[name] ?? 0,
+      };
+    });
+    return { name, index, samples, ...summarize(samples.filter(Boolean)) };
+  });
+  const points = buckets.map((b, i) => {
+    const items = models.map((m) => m.samples[i]).filter(Boolean);
+    return { ts: b.ts, active: items.length, ...summarize(items) };
+  });
+  return { models, points, total: summarize(models) };
+}
+
+function metricView(day, key, selected) {
+  const shares = day.models
+    .filter((model) => model[key] > 0)
+    .sort((a, b) => b[key] - a[key])
+    .map((model) => ({
+      name: model.name,
+      index: model.index,
+      share: model[key] / day.total[key],
+      values: model.samples.map((sample) => sample?.[key] ?? 0),
+    }));
+  const focus = shares.find((m) => m.name === selected);
+  return { shares, focus, trend: focus ? [focus] : shares };
+}
+
+function tpsWidths(values, log) {
+  const positive = values.filter((v) => v > 0);
+  if (!positive.length) return values.map(() => 0);
+  const base = Math.ceil(Math.log10(Math.min(...positive))) - 1;
+  const scale = (v) => (log && v > 0 ? Math.log10(v) - base : v);
+  const max = scale(Math.max(...positive));
+  return values.map((v) => (scale(v) / max) * 100);
+}
+
+function endpointSeries(rows, unit, limit) {
+  const count = new Set(rows.map((r) => r.ts)).size;
+  const width = Math.max(1, Math.ceil(count / limit)) * { minute: 60, hour: 3600, day: 86400 }[unit];
+  const groups = new Map();
+  for (const row of rows) {
+    const ts = Math.floor(row.ts / width) * width;
+    if (!groups.has(ts)) groups.set(ts, []);
+    groups.get(ts).push(row);
+  }
+  return Array.from(groups, ([ts, items]) => {
+    const byModel = Object.create(null);
+    for (const t of items) {
+      byModel[t.model] = (byModel[t.model] || 0) + t.input + t.cache_read + t.cache_write + t.output;
+    }
+    return { ts, byModel, ...summarize(items) };
+  }).sort((a, b) => a.ts - b.ts);
+}
+
 function groupUsage(records, key, include = []) {
   const groups = new Map(include.map((name) => [name, []]));
   for (const record of records) {
@@ -368,7 +432,6 @@ function render() {
   }
   if (currentTab === "stats") {
     loadStatsTop();
-    loadCards();
     return;
   }
   if (currentTab === "requests") {
