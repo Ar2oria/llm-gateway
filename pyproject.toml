@@ -11,6 +11,8 @@ dependencies = [
     "apicompat",
     "jsonschema>=4.20",
     "pydantic>=2.12",
+    "watchfiles>=1.1,<2",
+    "zstandard>=0.23,<1",
 ]
 
 [project.optional-dependencies]
