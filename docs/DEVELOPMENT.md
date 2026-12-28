@@ -66,6 +66,7 @@ copy it to `config.local.json` (git-ignored) and edit.
 | `api_key` | **required** | Sentinel, not authentication. Clients that must send *some* key use this value; the gateway replaces it with the endpoint's configured key. The gateway never validates it. |
 | `host` / `port` | `127.0.0.1:8080` | Bind address. Keep it on loopback — the admin API is unauthenticated. |
 | `debug_log` | `false` | Log every request in full, **including real upstream keys**. Trusted contexts only. `--debug-log` overrides. |
+| `codex_subscription_enabled` | `false` | Watch local Codex rollouts and import subscription usage on startup and enable. |
 
 ### `endpoints[]`
 
@@ -161,6 +162,21 @@ keys). Keep the gateway on `127.0.0.1`; use an SSH tunnel for remote access.
 | `POST` | `/admin/api/endpoints/models-news` | Clear the「模型上新」badge |
 | `GET` | `/admin/api/scan-models` | Run one watcher scan now |
 | `GET` | `/admin/api/server` | Host/port/sentinel (feeds the copy-curl button) |
+| `GET` | `/admin/api/codex-subscription` | Return enabled, writable, state, message and historical models. |
+| `PUT` | `/admin/api/codex-subscription` | Save `{"enabled":true}` or `{"enabled":false}` and apply immediately. |
+
+The subscription task watches both sessions and archived_sessions under CODEX_HOME.
+Each enable cycle replays the latest ten distinct threads by mtime, then follows
+all changes and checks metadata every ten minutes. A matching provider and a
+recognized plan in the same turn are required. Import uses only per-response
+token_usage_record entries, with a unique partial index on (base_url, external_id)
+for non-null IDs. The reserved subscription://codex source never enters routing.
+Status 0 indicates unknown HTTP status. Times remain NULL. Independent
+[standard API rates](https://developers.openai.com/api/docs/pricing) in
+gateway/stats/codex.py use the short cache-write tier where applicable.
+Unknown rates contribute zero and never enter the proxy pricing queue.
+Clients paging through /admin/api/requests can echo the first response's
+snapshot as a query parameter to keep rows and totals bounded by that row ID.
 
 Identifiers travel as query parameters (URL-encoded) because model names may
 contain `/`.

@@ -69,3 +69,12 @@ eq("missing reasoning effort", reasoningEffortLabel({ reasoning_effort: null }),
 
 if (failed) { console.error("\n" + failed + " test(s) failed"); process.exit(1); }
 console.log("all ok");
+
+const subscription = { ...item, base_url: "subscription://codex", status: 0, cost_usd: 0.001 };
+const values = Object.fromEntries(requestColumns(["base_url", "cost_usd", "status"])
+  .map(c => [c.label, c.value(subscription)]));
+assert.equal(values["接入点"], "Codex 官方订阅");
+assert.equal(values["状态"], "—");
+assert.equal(values["成本"], "≈$0.001000");
+assert.equal(requestColumns(["cost_usd"]).at(-1).value({ ...subscription, cost_usd: 0 }), "未计价");
+assert.equal(requestColumns(["status"]).at(-1).value({ ...item, status: 502 }), 502);

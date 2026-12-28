@@ -374,3 +374,13 @@ def test_requests_snapshot(tmp_path):
     assert second["totals"] == first["totals"]
     assert client.get(path).json()["totals"]["has_subscription"]
     assert client.get(path).json()["total"] == 3
+
+
+def test_day_labels_mixed_subscription_cost(tmp_path):
+    client, db, _ = make_client(tmp_path)
+    day, start = _today_range()
+    _seed(db, start, base_url="subscription://codex")
+    _seed(db, start)
+    data = client.get(f"/admin/api/stats/day?date={day}").json()
+    assert data["has_subscription"] is True
+    assert data["models"] == ["gpt-4o"]

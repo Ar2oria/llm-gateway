@@ -124,3 +124,16 @@ assert.deepEqual(blendFlow(half, one, 0), half);
 assert.deepEqual(blendFlow(half, one, 1), one);
 assert.deepEqual(flowLayout([]), []);
 console.log("Dashboard usage tests passed");
+
+const sub = { ...base, base_url: "subscription://codex", model: "gpt-5.4" };
+assert.equal(endpointLabel(sub.base_url), "Codex 官方订阅");
+const { usageCost, providerModelCount } = new Function(
+  source + "\nreturn {usageCost, providerModelCount}",
+)();
+const imported = summarize([sub]);
+assert.equal(usageCost(imported), "≈$0.25");
+assert.equal(usageCost(summarize([base, sub])), "≈$0.50");
+assert.equal(usageCost(summarize([{ ...sub, cost: 0 }])), "未计价");
+assert.equal(usageCost(summarize([base])), "$0.25");
+assert.equal(providerModelCount({ name: sub.base_url }, [sub, sub, base]), 1);
+assert.equal(providerModelCount({ name: base.base_url }, [sub, base]), "历史");

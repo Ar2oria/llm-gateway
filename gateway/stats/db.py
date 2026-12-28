@@ -203,12 +203,13 @@ class StatsDb:
         with self._lock:
             rows = self._conn.execute(
                 "SELECT model, SUM(input_tokens + cache_read_tokens + cache_write_tokens"
-                " + output_tokens) AS tokens, SUM(cost_usd), COUNT(*)"
+                " + output_tokens) AS tokens, SUM(cost_usd), COUNT(*), MAX(base_url = ?)"
                 " FROM requests WHERE ts >= ? AND ts < ? GROUP BY model"
                 " ORDER BY tokens DESC",
-                (start_ts, end_ts),
+                (CODEX_SUBSCRIPTION, start_ts, end_ts),
             ).fetchall()
-        return [{"model": r[0], "tokens": r[1], "cost": r[2] or 0.0, "calls": r[3]}
+        return [{"model": r[0], "tokens": r[1], "cost": r[2] or 0.0, "calls": r[3],
+                 "has_subscription": bool(r[4])}
                 for r in rows]
 
     def token_totals(self, start_ts: int, end_ts: int, base_url: str | None,

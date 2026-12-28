@@ -139,6 +139,14 @@ experimental_bearer_token = "apikey"
 | 单接入点统计 | 请求明细 |
 | <img src="docs/images/start2.png" width="420"> | <img src="docs/images/start3.png" width="420"> |
 
+### 统计 Codex 官方订阅
+
+使用官方登录的 Codex 可以直接保留原配置。在管理页「接入点用量」打开 **同步 Codex 官方订阅**，网关会保存 `server.codex_subscription_enabled`（默认关闭）并立即开始监听。启动或重新开启时，从网关进程的 `CODEX_HOME`（默认 `~/.codex`）下的 `sessions/` 和 `archived_sessions/` 合并选取最近修改的 10 个独立线程补录，分支分别计数。此后所有线程的新响应都会参与筛选。关闭后保留已入库历史。
+
+在「Codex 官方订阅 → 模型明细 → 请求明细」查看结果。后台持续写入，页面用刷新按钮更新。一条可确认订阅来源的模型响应计一次，旧日志缺少响应 ID、来源不明、未落盘的临时会话和无用量的失败尝试无法统计。离线时修改超过 10 个线程也可能漏记。逐请求状态和性能无法可靠取得时显示「—」。
+
+金额为按[公开 API 价格](https://developers.openai.com/api/docs/pricing)计算的等价估算，入库后冻结，与订阅账单分开看。未知模型显示「未计价」。数据库只保存统计字段和响应 ID，不保存对话正文或登录凭证。建议只在受信任的本机开放管理界面。
+
 ### Codex 推理摘要兼容
 
 对使用 Responses 直通的模型，在管理页选择兼容模式 `codex`。

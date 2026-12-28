@@ -30,6 +30,17 @@ function icon(id, size = 16) {
 const mark = `<svg width="30" height="30" viewBox="0 0 32 32" fill="currentColor"><path d="M1 22 12 4h7L8 22zM9 28 24 4h7L16 28zM22 28l6-10h4l-6 10z"/></svg>`;
 
 // USAGE-START
+const CODEX_URL = "subscription://codex";
+const subscriptionNote = "含订阅 API 等价估算，未计价项不计入";
+const endpointName = (url) => url === CODEX_URL ? "Codex 官方订阅" : url;
+function providerModelCount(provider, rows) {
+  if (provider.name !== CODEX_URL) return provider.config?.models.length ?? "历史";
+  return new Set(rows.filter(r => r.base_url === CODEX_URL).map(r => r.model)).size;
+}
+function usageCost(sum, digits = 2) {
+  if (sum.subscriptionOnly && sum.tokens && !sum.cost) return "未计价";
+  return (sum.has_subscription ? "≈" : "") + money(sum.cost, digits);
+}
 function summarize(records) {
   const sum = { calls: 0, input: 0, cache_read: 0, cache_write: 0, output: 0, cost: 0, pending: 0 };
   for (const item of records) {
@@ -42,6 +53,10 @@ function summarize(records) {
     sum.pending += item.pending ?? 0;
   }
   const prompt = sum.input + sum.cache_read + sum.cache_write;
+  if (records.some(r => r.base_url === CODEX_URL)) {
+    sum.has_subscription = true;
+    sum.subscriptionOnly = records.every(r => r.base_url === CODEX_URL);
+  }
   return { ...sum, tokens: prompt + sum.output, hit: prompt ? sum.cache_read / prompt : null };
 }
 
@@ -120,6 +135,7 @@ function groupUsage(records, key, include = []) {
   );
 }
 function endpointLabel(url) {
+  if (url === CODEX_URL) return endpointName(url);
   try {
     const u = new URL(url);
     return u.host + u.pathname.replace(/\/$/, "");
@@ -330,6 +346,56 @@ function link(text, handler) {
 function refreshControl() {
   return action(icon("refresh") + "刷新", "loadEndpoints()");
 }
+
+const codexApi = "/admin/api/codex-subscription";
+let codexInfo = null, codexSaving = false, codexTimer;
+function statsEndpoints() {
+  if (!codexInfo?.enabled && !codexInfo?.models?.length) return endpoints;
+  return [...endpoints, { base_url: CODEX_URL, models: codexInfo.models.map(name => ({ name })) }];
+}
+function subscriptionControl() {
+  const { enabled, writable, state, message } = codexInfo || {};
+  const status = { watching: "监听中", syncing: "同步中", waiting: "等待日志", error: "同步异常" };
+  const text = codexSaving ? "保存中" : message || status[state] || (codexInfo ? "" : "状态不可用");
+  return `<div class="subscription-toggle">
+    <label><input type="checkbox" role="switch" ${enabled ? "checked" : ""}
+       ${!writable || codexSaving ? "disabled" : ""} onchange="toggleCodex(this.checked)">
+       同步 Codex 官方订阅</label>
+    <small data-state="${escapeAttr(state || "")}" aria-live="polite">${escapeHtml(text)}</small>
+    <small class="subscription-help">启用时补录最近 10 个线程，关闭后保留已同步记录</small>
+  </div>`;
+}
+async function toggleCodex(enabled) {
+  if (codexSaving) return;
+  codexSaving = true;
+  clearTimeout(codexTimer);
+  const input = $(".subscription-toggle input");
+  if (input) input.disabled = true;
+  try {
+    codexInfo = await api("PUT", codexApi, { enabled });
+  } catch (err) {
+    toast(err.message, "error");
+  } finally {
+    codexSaving = false;
+    if (currentTab === "usage") render();
+  }
+}
+function pollSubscription() {
+  clearTimeout(codexTimer);
+  if (!codexInfo?.enabled || codexInfo.state === "watching" || codexSaving) return;
+  const id = fetchId;
+  codexTimer = setTimeout(async () => {
+    const next = await api("GET", codexApi).catch(() => null);
+    if (id !== fetchId || currentTab !== "usage" || codexSaving) return;
+    if (next) {
+      codexInfo = next;
+      if (!next.enabled || next.state === "watching") return render();
+      const control = $(".subscription-toggle");
+      if (control) control.outerHTML = subscriptionControl();
+    }
+    pollSubscription();
+  }, codexInfo.state === "syncing" ? 600 : 5000);
+}
 function header() {
   const tab =
     currentTab === "models"
@@ -405,6 +471,7 @@ function dateFields() {
   return `<div class="rangebox"><input type="date" aria-label="开始日期" max="${todayStr()}" value="${beginDate}" onchange="changeDate(this,true)"><small>至</small><input type="date" aria-label="结束日期" max="${todayStr()}" value="${endDate}" onchange="changeDate(this,false)"></div>`;
 }
 function disposePage() {
+  clearTimeout(codexTimer);
   if (stopOrbit) stopOrbit();
   stopRequests?.();
   if (pageChart) {
@@ -472,7 +539,7 @@ async function loadDashboard(id) {
     ]);
     const hosts = providers.map((p) => endpointLabel(p.name));
     providers.forEach((p, i) => {
-      const short = domainLabel(p.name);
+      const short = p.name === CODEX_URL ? endpointName(p.name) : domainLabel(p.name);
       const matches = providers.filter((v) => domainLabel(v.name) === short);
       p.label = matches.length > 1 ? hosts[i] : short;
       p.config = endpoints.find((e) => e.base_url === p.name);
@@ -484,6 +551,7 @@ async function loadDashboard(id) {
     if (id !== fetchId) return;
     disposePage();
     $("#dashboard").innerHTML =
+      (currentTab === "usage" ? `<div class="usage-title"><h1>接入点用量</h1>${subscriptionControl()}</div>` : "") +
       '<div class="empty">统计暂不可用 · ' +
       escapeHtml(err.message) +
       '<div class="head">' +
@@ -492,13 +560,14 @@ async function loadDashboard(id) {
   }
 }
 function pendingNote(sum) {
-  return sum.pending ? `<small class="waiting">另有 ${num(sum.pending)} 条请求待计价</small>` : "";
+  return (sum.pending ? `<small class="waiting">另有 ${num(sum.pending)} 条请求待计价</small>` : "") +
+    (sum.has_subscription ? `<small class="subscription-note">${subscriptionNote}</small>` : "");
 }
 function statValues(sum, exact = false) {
   return [
     num(sum.calls),
     exact ? num(sum.tokens) : compact(sum.tokens),
-    money(sum.cost, exact ? 4 : 2),
+    usageCost(sum, exact ? 4 : 2),
     percent(sum.hit),
   ];
 }
@@ -581,7 +650,7 @@ function providerPanel(sum) {
  <div class="note">${periods[period]} · 共 ${providers.length} 个接入点${providers.length > 4 ? "，展示请求量前 4 个" : ""}</div></section>`;
 }
 function providerValues(p) {
-  return `<span class="calls">${num(p.calls)}</span><span title="${num(p.tokens)}">${compact(p.tokens)}</span><span title="${money(p.cost, 6)}">${money(p.cost)}</span><span>${percent(p.hit)}</span>`;
+  return `<span class="calls">${num(p.calls)}</span><span title="${num(p.tokens)}">${compact(p.tokens)}</span><span title="${usageCost(p, 6)}">${usageCost(p)}</span><span>${percent(p.hit)}</span>`;
 }
 function homePage() {
   const sum = summarize(overview.rows),
@@ -1048,14 +1117,14 @@ function usagePage() {
       return (
         rowOpen("showEndpoint(" + i + ")") +
         `<td title="${escapeHtml(p.name)}"><div class="cell"><i class="swatch" style="background:${palette[i % palette.length]}"></i><span>${escapeHtml(endpointLabel(p.name))}</span></div></td>
-  <td>${p.config ? p.config.models.length : "历史"}</td><td>${num(p.calls)}</td>
+  <td>${providerModelCount(p, overview.rows)}</td><td>${num(p.calls)}</td>
   <td title="${num(p.tokens)}"><div class="row"><div class="track"><div class="fill" style="width:${total.tokens ? (p.tokens / total.tokens) * 100 : 0}%;background:${palette[i % palette.length]}"></div></div><span>${compact(p.tokens)}</span></div></td>
-  <td title="${money(p.cost, 6)}">${money(p.cost)}</td><td>${percent(p.hit)}</td><td class="link">模型明细 →</td></tr>`
+  <td title="${usageCost(p, 6)}">${usageCost(p)}</td><td>${percent(p.hit)}</td><td class="link">模型明细 →</td></tr>`
       );
     })
     .join("");
   $("#dashboard").innerHTML =
-    `<div class="breakdown usage other"><div class="between title"><h1>接入点用量</h1><div class="row">${periodsBar()}${dateFields()}${refreshControl()}</div></div>
+    `<div class="breakdown usage other"><div class="between title"><div class="usage-title"><h1>接入点用量</h1>${subscriptionControl()}</div><div class="row">${periodsBar()}${dateFields()}${refreshControl()}</div></div>
  ${usageHero(total, flow)}
  <div class="flow-details">${modelShare(total)}
  ${
@@ -1067,6 +1136,7 @@ function usagePage() {
  }
  </div><div class="cmp"><div class="between"><h2>接入点对比</h2><div class="row">${link("详细统计", "switchTab('stats')")}${link("按模型查看", "showEndpoint(-1)")}</div></div>
  ${table(headers, body)}</div></div>`;
+  pollSubscription();
   renderFlow(flow);
   if (metric === null) usageChart(overview.rows, "base_url", flow.buckets);
   else usageChart(overview.rows, "trend");
@@ -1090,7 +1160,7 @@ function changeChart(cost) {
   currentTab === "usage" ? usagePage() : modelPage();
 }
 function modelChoices(url) {
-  const names = new Set(modelsForBaseUrl(url, endpoints));
+  const names = new Set(modelsForBaseUrl(url, currentTab === "requests" ? statsEndpoints() : endpoints));
   for (const r of overview?.rows || []) if (!url || url === r.base_url) names.add(r.model);
   if (currentTab === "detail") for (const name of modelFilter) names.add(name);
   return [...names];
@@ -1178,7 +1248,7 @@ function modelPage() {
   const options = providers
     .map(
       (p, i) =>
-        `<option value="${i}" ${p.name === detailUrl ? "selected" : ""}>${escapeHtml(p.name)}</option>`,
+        `<option value="${i}" ${p.name === detailUrl ? "selected" : ""}>${escapeHtml(endpointName(p.name))}</option>`,
     )
     .join("");
   $("#dashboard").innerHTML = `<div class="breakdown other">
@@ -1210,7 +1280,7 @@ function renderModelResults(names) {
       return (
         rowOpen("toggleModel(" + index + ")") +
         `<td>${escapeHtml(item.name)}</td><td>${num(item.calls)}</td><td>${num(item.tokens)}</td>
-    <td>${money(item.cost, 4)}</td><td>${percent(item.hit)}</td><td>${latency(p)}</td><td>${tpsText(p)}</td>
+    <td>${usageCost(item, 4)}</td><td>${percent(item.hit)}</td><td>${latency(p)}</td><td>${tpsText(p)}</td>
     <td>${action("请求明细", "event.stopPropagation();detailRequests(" + index + ")", "link")}</td></tr>`
       );
     })

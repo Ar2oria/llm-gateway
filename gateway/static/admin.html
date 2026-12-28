@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LLM Gateway · 接入点管理</title>
-<link rel="stylesheet" href="/static/admin.css?v=3">
+<link rel="stylesheet" href="/static/admin.css?v=4">
 <style>
   .badge.news { background: color-mix(in srgb,var(--danger) 10%,transparent); color: var(--danger); border: 1px solid var(--danger); }
   .pick-new-col { flex: 0 0 34px; display: flex; justify-content: center; align-self: center; }
@@ -142,6 +142,7 @@
   <div id="stats-status" class="empty" role="status">正在载入…</div>
   <div id="stats-day" hidden>
    <div class="stats-summary" id="stats-summary"></div>
+   <small class="subscription-note" id="stats-subscription-note" hidden></small>
    <section>
     <div class="between stats-heading">
      <h2>模型用量分析</h2>
@@ -274,10 +275,11 @@ async function loadEndpoints() {
   try {
     const version = ++endpointVersion;
     const data = await Promise.all([
-      api("GET", "/admin/api/endpoints"), api("GET", "/admin/api/compatibility")
+      api("GET", "/admin/api/endpoints"), api("GET", "/admin/api/compatibility"),
+      api("GET", codexApi).catch(() => null)
     ]);
     if (version !== endpointVersion) return;
-    [endpoints, profiles] = data;
+    [endpoints, profiles, codexInfo] = data;
     render();
   } catch (err) {
     toast(err.message, "error");
@@ -1518,6 +1520,9 @@ function renderStatsTop(data) {
   const bucketed = bucketMinutes(data.minutes, { forceWidth: width });
   if (!data.models.includes(selectedModel)) selectedModel = null;
   statsData = analyzeDay(data.models, bucketed);
+  statsData.total.has_subscription = data.has_subscription;
+  $("#stats-subscription-note").hidden = !data.has_subscription;
+  $("#stats-subscription-note").textContent = data.has_subscription ? subscriptionNote : "";
   statsData.labels = statsData.points.map(p => bucketLabel(p.ts, width));
   $("#stats-interval").textContent = `每 ${width} 分钟`;
   $("#stats-status").hidden = true;
@@ -1557,7 +1562,7 @@ function renderStatsSummary() {
   const { total, models, points } = statsData;
   const metrics = [
     ["stack", "Token 用量", "tokens", compact(total.tokens), num(total.tokens)],
-    ["dollar", "预估成本", "cost", money(total.cost, 4), money(total.cost, 6)],
+    ["dollar", "预估成本", "cost", usageCost(total, 4), usageCost(total, 6)],
     ["cycle", "缓存命中率", "hit", percent(total.hit)],
     ["cube", "活跃模型", "active", num(models.length)],
   ];
@@ -1744,14 +1749,15 @@ const cardExpansion = new Map();
 
 function loadCards() {
   const container = $("#card-list");
-  $("#stats-endpoint-count").textContent = `${endpoints.length} 个接入点`;
-  if (!endpoints.length) {
+  const sources = statsEndpoints();
+  $("#stats-endpoint-count").textContent = `${sources.length} 个接入点`;
+  if (!sources.length) {
     container.innerHTML = '<div class="empty">暂无接入点</div>';
     return;
   }
   container.innerHTML = `<div class="endpoint-summary endpoint-titles">
     <span>接入点</span><span>Token 用量</span><span>预估成本</span><span>缓存命中率</span><span>用量趋势</span></div>`;
-  cardStates = endpoints.map(ep => {
+  cardStates = sources.map(ep => {
     const filter = cardFilters.get(ep.base_url);
     const names = ep.models.map(m => m.name);
     return {
@@ -1843,7 +1849,10 @@ async function refreshCard(card) {
   const active = card.series.length > 0;
   const prompt = data.total_input + data.total_cache_read + data.total_cache_write;
   values.innerHTML = `<span title="${num(data.total_tokens)}">${active ? compact(data.total_tokens) : "—"}</span>
-    <span title="${money(data.total_cost, 6)}">${active ? money(data.total_cost, 4) : "—"}</span>
+    <span title="${card.baseUrl === CODEX_URL ? subscriptionNote : money(data.total_cost, 6)}">${active ? usageCost({
+      cost: data.total_cost, tokens: data.total_tokens,
+      has_subscription: card.baseUrl === CODEX_URL, subscriptionOnly: card.baseUrl === CODEX_URL
+    }, 4) : "—"}</span>
     <span>${prompt ? percent(data.cache_hit_rate) : "—"}</span>
     <span>${active ? statsSpark(card.series.map(b => b.tokens)) : "暂无请求"}</span>`;
   card.el.classList.toggle("has-data", active);
@@ -2014,6 +2023,7 @@ function loadRequests() {
       if (controller.signal.aborted) return;
       const batch = requestBatch(offset, previousTotal, data);
       if (previousTotal === null) {
+        if (data.snapshot != null) params.set("snapshot", String(data.snapshot));
         initialTotal = data.total;
         renderRequestsTotals(data.totals);
       }
@@ -2049,8 +2059,8 @@ function renderRequestsTotals(totals) {
     " · 缓存读: <b>" + fmt(totals.cache_read) + "</b>" +
     " · 缓存写: <b>" + fmt(totals.cache_write) + "</b>" +
     " · 输出: <b>" + fmt(totals.output) + "</b>" +
-    " · 成本: <b>" + money(totals.cost, 4) + "</b>" + pendingNote(totals) +
-    " · 总命中率: <b>" + ((totals.cache_hit_rate || 0) * 100).toFixed(1) + "%</b>";
+    " · 成本: <b>" + usageCost(totals, 4) + "</b>" +
+    " · 总命中率: <b>" + ((totals.cache_hit_rate || 0) * 100).toFixed(1) + "%</b>" + pendingNote(totals);
 }
 
 // REQUESTS-DETAIL-START
@@ -2091,9 +2101,14 @@ const optionalRequestColumns = [
   { key: "output_tokens", label: "输出", value: it => num(it.output_tokens) },
   { key: "cache_read_tokens", label: "缓存读", value: it => num(it.cache_read_tokens) },
   { key: "cache_write_tokens", label: "缓存写", value: it => num(it.cache_write_tokens) },
-  { key: "status", label: "状态", value: it => it.status },
-  { key: "cost_usd", label: "成本", value: it => it.cost_usd == null ? "—" : "$" + it.cost_usd.toFixed(4) },
-  { key: "base_url", label: "接入点", className: "request-name", value: it => it.base_url },
+  { key: "status", label: "状态", value: it => it.base_url === CODEX_URL && it.status === 0 ? "—" : it.status },
+  { key: "cost_usd", label: "成本", value: it => {
+    if (it.cost_usd == null) return "—";
+    if (it.base_url !== CODEX_URL) return "$" + it.cost_usd.toFixed(4);
+    return it.cost_usd === 0 && (it.input_tokens || it.cache_read_tokens || it.cache_write_tokens || it.output_tokens)
+      ? "未计价" : "≈" + money(it.cost_usd, 4);
+  } },
+  { key: "base_url", label: "接入点", className: "request-name", value: it => endpointName(it.base_url) },
   { key: "protocol", label: "协议（请求 → 实际）", className: "mono", value: it => protocolFlowLabel(it) },
 ];
 
@@ -2200,9 +2215,9 @@ function renderRequestsFilters() {
   optAll.value = "";
   optAll.textContent = "全部接入点";
   epSel.appendChild(optAll);
-  const urls = new Set([...endpoints.map(e=>e.base_url), ...providers.map(p=>p.name)]);
+  const urls = new Set([...statsEndpoints().map(e=>e.base_url), ...providers.map(p=>p.name)]);
   if (requestsState.baseUrl) urls.add(requestsState.baseUrl);
-  for (const url of urls) epSel.add(new Option(url, url));
+  for (const url of urls) epSel.add(new Option(endpointName(url), url));
   epSel.value = requestsState.baseUrl;
   epSel.title = epSel.value || "全部接入点";
 
@@ -2286,7 +2301,7 @@ document.getElementById("tps-scale").onclick = e => {
 };
 
 </script>
-<script src="/static/dashboard.js?v=2"></script>
+<script src="/static/dashboard.js?v=3"></script>
 <script src="/static/scene.js?v=10"></script>
 <script>boot(location.hash ? tabFromHash(location.hash) : "overview")</script>
 </body>

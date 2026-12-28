@@ -104,6 +104,7 @@ def register_stats_routes(app: FastAPI, db: StatsDb | None) -> None:
         return _json_response({
             "date": date,
             "models": [t["model"] for t in totals],
+            **({"has_subscription": True} if any(t["has_subscription"] for t in totals) else {}),
             "minutes": sorted(buckets.values(), key=lambda b: b["ts"]),
         })
 
