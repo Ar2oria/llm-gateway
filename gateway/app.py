@@ -35,6 +35,7 @@ from gateway.convert import (
 from gateway.prompt_templates import DEFAULT_PROMPTS_DIR, PromptTemplateStore
 from gateway.stats.api import register_stats_routes
 from gateway.stats.capture import SseUsageScanner, Usage, extract_usage
+from gateway.stats.codex_sync import CodexSync
 from gateway.stats.db import StatsDb
 from gateway.stats.pricing import Pricing, resolve_pricing
 from gateway.stats.worker import CostWorker
@@ -543,6 +544,7 @@ def build_app(
         return None
 
     cost_worker = CostWorker(stats_db, _pricing_resolver) if stats_db is not None else None
+    codex_sync = CodexSync(stats_db) if stats_db is not None else None
     own_client = client is None
     http_client = (
         client
@@ -590,21 +592,28 @@ def build_app(
             cost_worker.start()
         if model_watcher is not None:
             model_watcher.start()
-        yield
-        if model_watcher is not None:
-            model_watcher.stop()
-        if cost_worker is not None:
-            cost_worker.stop(timeout=2.0)
-        if stats_db is not None:
-            stats_db.close()
-        for proxied in proxied_clients.values():
-            await proxied.aclose()
-        if own_client:
-            await http_client.aclose()
+        if codex_sync and store.config.codex_subscription_enabled:
+            codex_sync.start()
+        try:
+            yield
+        finally:
+            if codex_sync:
+                await codex_sync.stop()
+            if model_watcher is not None:
+                model_watcher.stop()
+            if cost_worker is not None:
+                cost_worker.stop(timeout=2.0)
+            if stats_db is not None:
+                stats_db.close()
+            for proxied in proxied_clients.values():
+                await proxied.aclose()
+            if own_client:
+                await http_client.aclose()
 
     app = FastAPI(title="llm-gateway", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.stats_db = stats_db
     app.state.cost_worker = cost_worker
+    app.state.codex_sync = codex_sync
     app.state.model_watcher = model_watcher
     app.state.watcher_cache_path = watcher_cache
     # Template body reads are lazy, so a missing/broken prompt store never
@@ -628,6 +637,7 @@ def build_app(
                           http_client_for=upstream_client_for,
                           watcher_cache_path=watcher_cache,
                           model_watcher=model_watcher,
+                          codex_sync=codex_sync,
                           prompt_store=prompt_store)
     register_stats_routes(app, stats_db)
 

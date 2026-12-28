@@ -1254,3 +1254,77 @@ def test_reload_profiles_without_rewriting_config(tmp_path, monkeypatch):
     assert client.post("/admin/api/compatibility/reload").status_code == 400
     assert client.get("/admin/api/compatibility").json() == ["my-profile"]
     assert path.read_bytes() == original
+
+
+_CODEX = "/admin/api/codex-subscription"
+
+
+def test_codex_toggle(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "logs"))
+    client, path = make_app(tmp_path)
+    with client:
+        assert client.get(_CODEX).json()["state"] == "off"
+        for payload in [{"enabled": 1}, {"enabled": "false"}, {}, {"enabled": True, "path": ".."}, []]:
+            assert client.put(_CODEX, json=payload).status_code == 400
+        assert client.put(_CODEX, json={"enabled": True}).json()["enabled"]
+        assert load_config(path).codex_subscription_enabled
+        assert client.put(_CODEX, json={"enabled": True}).json()["state"] in ("waiting", "syncing")
+        assert client.put(_CODEX, json={"enabled": False}).json()["state"] == "off"
+        assert not load_config(path).codex_subscription_enabled
+        assert all(e["base_url"] != "subscription://codex" for e in client.get("/admin/api/endpoints").json())
+    readonly, _ = make_app(tmp_path, config_path=False)
+    with readonly:
+        assert not readonly.get(_CODEX).json()["writable"]
+        assert readonly.put(_CODEX, json={"enabled": True}).status_code == 503
+
+
+def test_codex_write_failure(tmp_path, monkeypatch):
+    from gateway.store import ConfigStore
+    client, path = make_app(tmp_path)
+    def fail(self, raw):
+        raise OSError("private path")
+    monkeypatch.setattr(ConfigStore, "_atomic_write", fail)
+    with client:
+        result = client.put(_CODEX, json={"enabled": True})
+        assert result.status_code == 503 and "private path" not in result.text
+        assert client.get(_CODEX).json()["state"] == "off"
+        assert not load_config(path).codex_subscription_enabled
+
+
+def test_codex_shutdown(tmp_path, monkeypatch):
+    import time
+    from uuid import uuid4
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    folder = tmp_path / "sessions"
+    folder.mkdir()
+    thread = str(uuid4())
+    log = folder / f"rollout-2026-12-28T00-00-00-{thread}.jsonl"
+    def row(kind, **data):
+        return json.dumps({"timestamp": "2026-12-28T12:00:00Z", "type": kind, "payload": data}) + "\n"
+    def response(name):
+        return row("token_usage_record", response_id=name, thread_id=thread, turn_id="t",
+                   usage=dict(input_tokens=50, cached_input_tokens=30, output_tokens=5, total_tokens=55))
+    log.write_text(row("session_meta", id=thread, model_provider="openai")
+                   + row("turn_context", turn_id="t", model="gpt-5.4", effort="high")
+                   + response("a") + row("event_msg", type="token_count", rate_limits={"plan_type": "plus"}))
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"server": {"api_key": "k", "codex_subscription_enabled": True}}))
+    detail = "/admin/api/requests?from=2026-12-27&to=2026-12-29&base_url=subscription://codex"
+    for restart in range(2):
+        app = build_app(load_config(path), config_path=path)
+        with TestClient(app) as client:
+            until = time.monotonic() + 5
+            while client.get(_CODEX).json()["state"] != "watching":
+                assert time.monotonic() < until
+                time.sleep(.03)
+            assert client.get(_CODEX).json()["models"] == ["gpt-5.4"]
+            data = client.get(detail).json()
+            assert data["total"] == 1 and data["totals"]["input"] == 20
+            assert data["items"][0]["cost_usd"] > 0
+            assert client.get("/v1/models").json() == {"data": []}
+            if restart:
+                assert client.put(_CODEX, json={"enabled": False}).json()["state"] == "off"
+                with log.open("a") as out:
+                    out.write(response("b"))
+                assert client.get(detail).json()["total"] == 1
+        assert app.state.codex_sync.state == "off"

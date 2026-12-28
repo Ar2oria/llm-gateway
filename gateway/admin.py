@@ -7,12 +7,13 @@ from collections.abc import Callable
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, Response
+from fastapi import Body, FastAPI, Response
 from fastapi.responses import FileResponse
 
 from gateway.config import ConfigError
 from gateway.fetch import FETCH_MODELS_TIMEOUT, FetchError, fetch_models
 from gateway.prompt_templates import DEFAULT_PROMPTS_DIR, HookError, PromptTemplateStore
+from gateway.stats.codex_sync import CodexSync
 from gateway.store import ConfigStore, NO_PATH_MESSAGE, NotFoundError, StoreError, _UNSET
 from gateway.watcher import ModelWatcher, load_cache, save_cache
 
@@ -72,7 +73,8 @@ def register_admin_routes(app: FastAPI, store: ConfigStore,
                           http_client_for: Callable[[str | None], httpx.AsyncClient] | None = None,
                           watcher_cache_path: str | Path | None = None,
                           model_watcher: ModelWatcher | None = None,
-                          prompt_store: PromptTemplateStore | None = None) -> None:
+                          prompt_store: PromptTemplateStore | None = None,
+                          codex_sync: CodexSync | None = None) -> None:
     if prompt_store is None:
         prompt_store = PromptTemplateStore(DEFAULT_PROMPTS_DIR)
 
@@ -95,6 +97,46 @@ def register_admin_routes(app: FastAPI, store: ConfigStore,
     @app.get("/static/dashboard.js")
     async def dashboard_js() -> FileResponse:
         return FileResponse(STATIC_DIR / "dashboard.js", media_type="application/javascript")
+
+    codex_lock = asyncio.Lock()
+
+    async def subscription_info() -> Response:
+        state = codex_sync.state if codex_sync else "off"
+        reason = ("统计数据库不可用" if codex_sync is None else
+                  "配置只读" if store.path is None else "")
+        message = {"waiting": "等待 Codex 日志目录", "error": "同步异常，正在重试"}.get(state, "")
+        return _json_response({
+            "enabled": store.config.codex_subscription_enabled,
+            "writable": not reason,
+            "state": state,
+            "message": reason or message,
+            "models": await asyncio.to_thread(codex_sync.db.codex_models) if codex_sync else [],
+        })
+
+    @app.get("/admin/api/codex-subscription")
+    async def get_subscription() -> Response:
+        async with codex_lock:
+            return await subscription_info()
+
+    @app.put("/admin/api/codex-subscription")
+    async def toggle_subscription(payload: object = Body(None)) -> Response:
+        if not (isinstance(payload, dict) and set(payload) == {"enabled"}
+                and isinstance(payload["enabled"], bool)):
+            return _error(400, "expected a boolean enabled field")
+        if codex_sync is None or store.path is None:
+            return _error(503, "统计数据库不可用或配置只读")
+        enabled = payload["enabled"]
+        async with codex_lock:
+            if enabled != store.config.codex_subscription_enabled:
+                try:
+                    store.set_codex_subscription(enabled)
+                except (ConfigError, StoreError):
+                    return _error(503, "无法保存 Codex 同步配置")
+                if enabled:
+                    codex_sync.start()
+                else:
+                    await codex_sync.stop()
+            return await subscription_info()
 
     @app.api_route("/admin/api/server", methods=["GET"])
     async def server_info() -> Response:
