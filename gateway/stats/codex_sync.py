@@ -12,7 +12,7 @@ import stat
 import threading
 import time
 from contextlib import ExitStack, aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import watchfiles
@@ -39,7 +39,28 @@ class Stamp:
 class Cursor:
     parser: CodexParser
     offset: int = 0
-    tail: bytes = b""
+    # File identity and size alone cannot distinguish a truncate-and-rewrite
+    # from an append. Keep only offsets and process-local fingerprints.
+    checks: dict[str, tuple[int, int, int]] = field(default_factory=dict)
+
+    def remember(self, event: object, line: bytes) -> None:
+        kind = event.get("type") if isinstance(event, dict) else None
+        if kind == "event_msg":
+            data = event.get("payload")
+            if isinstance(data, dict) and data.get("type") == "token_count" and data.get("rate_limits"):
+                kind = "plan"
+        if kind in ("session_meta", "turn_context", "plan", "token_usage_record"):
+            self.checks[kind] = (self.offset - len(line), len(line), hash(line))
+        tail = line[-1024:]
+        self.checks["tail"] = (self.offset - len(tail), len(tail), hash(tail))
+
+    def resume(self, source) -> bool:
+        for offset, size, fingerprint in self.checks.values():
+            source.seek(offset)
+            if hash(source.read(size)) != fingerprint:
+                return False
+        source.seek(self.offset)
+        return True
 
 
 class RolloutReader:
@@ -54,6 +75,7 @@ class RolloutReader:
         self.known: dict[Path, Stamp] = {}
         self.cursors: dict[Path, Cursor] = {}
         self.failed: set[Path] = set()
+        self.scan_failed = False
         self.history: set[str] | None = None
 
     def directories(self) -> tuple[Path, ...]:
@@ -76,9 +98,13 @@ class RolloutReader:
 
     def reconcile(self) -> None:
         paths = set(self.known) | self.failed
+        self.scan_failed = False
+
+        def onerror(error: OSError) -> None:
+            if not isinstance(error, FileNotFoundError):
+                self.scan_failed = True
+
         for root in self.directories():
-            def onerror(error):
-                raise error
             for directory, _, files in os.walk(root, onerror=onerror):
                 if self.stop.is_set():
                     return
@@ -139,19 +165,14 @@ class RolloutReader:
         cursor = self.cursors.pop(path, None)
         compressed = path.suffix == ".zst"
         with ExitStack() as stack:
-            source = stack.enter_context(open(path,
-                "rb", opener=lambda p, flags: os.open(p, flags | getattr(os, "O_NOFOLLOW", 0))))
+            source = stack.enter_context(open(
+                path, "rb", opener=lambda p, flags: os.open(p, flags | getattr(os, "O_NOFOLLOW", 0))))
             if compressed:
                 source = stack.enter_context(zstandard.ZstdDecompressor().stream_reader(source))
                 # Zstd readers implement readinto but not line iteration.
                 source = stack.enter_context(io.BufferedReader(source))
-            if cursor and previous and stamp.inode == previous.inode and stamp.size > previous.size:
-                source.seek(cursor.offset - len(cursor.tail))
-                if source.read(len(cursor.tail)) != cursor.tail:
-                    cursor = None  # rewritten in place, not appended
-            else:
-                cursor = None
-            if cursor is None:
+            if not (cursor and previous and stamp.inode == previous.inode
+                    and stamp.size > previous.size and cursor.resume(source)):
                 if not compressed:
                     source.seek(0)
                 cursor = Cursor(CodexParser(thread, 0 if name in self.history else self.since))
@@ -164,12 +185,12 @@ class RolloutReader:
                 if not line.endswith(b"\n"):
                     break  # retry the partial line at the next append
                 cursor.offset += len(line)
-                cursor.tail = (cursor.tail + line[-64:])[-64:]
                 try:
                     event = json.loads(line)
                 except (ValueError, UnicodeError, RecursionError):
                     cursor.parser.skipped["bad_json"] += 1
                     continue
+                cursor.remember(event, line)
                 rows.extend(cursor.parser.feed(event))
                 if len(rows) >= 100:
                     self.db.insert_codex(rows)
@@ -201,10 +222,20 @@ class CodexSync:
 
     async def stop(self) -> None:
         self._stop.set()
-        if self._task:
-            await self._task
-            self._task = None
-        self.state = "off"
+        task = self._task
+        if task is None:
+            return
+        try:
+            # Cancelling an HTTP request must not detach a running to_thread
+            # call from the lifecycle that owns its SQLite connection.
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await asyncio.shield(task)
+            raise
+        finally:
+            if task.done() and task is self._task:
+                self._task = None
+                self.state = "off"
 
     async def _run(self) -> None:
         reader = RolloutReader(self.db, self.home, time.time(), self._stop)
@@ -225,7 +256,7 @@ class CodexSync:
         # The native watcher keeps collecting changes during the initial scan.
         events = watchfiles.awatch(*roots, recursive=True, stop_event=self._stop,
                                     debounce=500, step=100, rust_timeout=500,
-                                    yield_on_timeout=True, watch_filter=None)
+                                    yield_on_timeout=True, watch_filter=None, ignore_permission_denied=True)
         check_at = retry_at = roots_at = 0.0
         delay = 2
         self.state = "syncing"
@@ -244,10 +275,13 @@ class CodexSync:
                     check_at = now + _RECHECK
                 elif paths:
                     await asyncio.to_thread(reader.changed, paths)
-                if reader.failed and now >= retry_at:
-                    await asyncio.to_thread(reader.changed, reader.failed.copy())
+                if (reader.scan_failed or reader.failed) and now >= retry_at:
+                    if reader.scan_failed:
+                        await asyncio.to_thread(reader.reconcile)
+                    else:
+                        await asyncio.to_thread(reader.changed, reader.failed.copy())
                     retry_at = now + delay
                     delay = min(delay * 2, 60)
-                if not reader.failed:
+                if not reader.failed and not reader.scan_failed:
                     delay = 2
-                self.state = "error" if reader.failed else "watching"
+                self.state = "error" if reader.failed or reader.scan_failed else "watching"

@@ -151,3 +151,82 @@ def test_missing_directory(tmp_path):
         assert sync.state == "off" and ids(db) == {"past","live"}
         db.close()
     asyncio.run(run())
+
+
+def test_unreadable_subdirectory_does_not_block_others(tmp_path, monkeypatch):
+    db = StatsDb(":memory:")
+    f = path_for(tmp_path, 1)
+    f.write_bytes(header(1) + PLAN + usage(1, "a"))
+    hidden = tmp_path / "sessions" / "hidden"
+    hidden.mkdir()
+    scan = os.scandir
+    def partial(path):
+        if path == str(hidden):
+            raise PermissionError("denied")
+        return scan(path)
+    reader = RolloutReader(db, tmp_path, since=2000)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", partial)
+        reader.reconcile()
+        assert ids(db) == {"a"}
+        assert reader.scan_failed
+    reader.reconcile()
+    assert not reader.scan_failed
+
+
+def test_rewrite_with_same_tail_rechecks_subscription(tmp_path):
+    db = StatsDb(":memory:")
+    f = path_for(tmp_path, 1)
+    padding = line("response_item", content="x" * 20000)
+    initial = header(1) + PLAN + usage(1, "a") + padding
+    f.write_bytes(initial)
+    reader = RolloutReader(db, tmp_path, since=2000)
+    reader.reconcile()
+    f.write_bytes(initial.replace(b'"a", "usage"', b'"b", "usage"') + usage(1, "c"))
+    reader.changed({f})
+    assert ids(db) == {"a", "b", "c"}
+    f.write_bytes(f.read_bytes().replace(b'"pro"', b'"foo"') + usage(1, "d"))
+    reader.changed({f})
+    assert ids(db) == {"a", "b", "c"}
+
+
+def test_cancelled_stop_joins_database_thread(tmp_path, monkeypatch):
+    import threading
+    import pytest
+
+    async def run():
+        db = StatsDb(":memory:")
+        f = path_for(tmp_path, 1)
+        f.write_bytes(header(1) + PLAN + usage(1, "a"))
+        writing, release = threading.Event(), threading.Event()
+        insert = db.insert_codex
+        def slow(rows):
+            writing.set()
+            if release.wait(4):
+                insert(rows)
+        monkeypatch.setattr(db, "insert_codex", slow)
+        sync = CodexSync(db, tmp_path)
+        sync.start()
+        await wait_for(writing.is_set)
+        stop = asyncio.create_task(sync.stop())
+        await asyncio.sleep(0)
+        stop.cancel()
+        await asyncio.sleep(.05)
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await stop
+        assert sync.state == "off" and ids(db) == {"a"}
+        sync.start()
+        await wait_for(lambda: sync.state == "watching")
+        await sync.stop()
+        db.close()
+    asyncio.run(run())
+
+
+def test_invalid_utf8_escape_does_not_poison_batch(tmp_path):
+    db = StatsDb(":memory:")
+    f = path_for(tmp_path, 1)
+    f.write_bytes(header(1) + PLAN + usage(1, "a") + usage(1, "\ud800") + usage(1, "b"))
+    reader = RolloutReader(db, tmp_path, since=2000)
+    reader.reconcile()
+    assert ids(db) == {"a", "b"} and not reader.failed

@@ -45,7 +45,13 @@ def _estimate(model: str, net: int, read: int, write: int, output: int) -> float
 
 
 def _text(value: object) -> str:
-    return value.strip() if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    try:
+        value.encode("utf-8")  # JSON accepts unpaired escapes that SQLite cannot bind.
+    except UnicodeEncodeError:
+        return ""
+    return value.strip()
 
 
 def _other_source(payload: dict) -> bool:
