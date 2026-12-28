@@ -35,6 +35,22 @@ CREATE INDEX IF NOT EXISTS idx_requests_cost_null ON requests(cost_usd) WHERE co
 # assumed observed TTFT from the duration when computing TPS; it collapses
 # to 0 when the duration doesn't exceed it (division-by-zero guard).
 _ASSUMED_TTFT_MS = 3_000
+_TPS_SAMPLE_SQL = (
+    "status = 200 AND output_tokens > 0"
+    " AND duration_ms IS NOT NULL AND duration_ms > 0 AND duration_ms >= output_tokens"
+)
+
+
+def _decode_tps(output_tokens: int, duration_ms: int, ttft_ms: int | None) -> tuple[float, bool]:
+    """Return unrounded tokens/s and whether the decode time was estimated."""
+    if ttft_ms is not None and 0 < ttft_ms < duration_ms:
+        offset = ttft_ms
+        estimated = False
+    else:
+        offset = _ASSUMED_TTFT_MS if duration_ms > _ASSUMED_TTFT_MS else 0
+        estimated = True
+    decode_s = (duration_ms - offset) / 1000.0
+    return output_tokens / decode_s, estimated
 
 
 class StatsDb:
@@ -280,21 +296,29 @@ class StatsDb:
             total = self._conn.execute(
                 f"SELECT COUNT(*) FROM requests WHERE {where}", args
             ).fetchone()[0]
-            rows = self._conn.execute(
-                f"SELECT ts, base_url, model, input_tokens, cache_read_tokens,"
-                f" cache_write_tokens, output_tokens, status, cost_usd,"
-                f" client_protocol, upstream_protocol, reasoning_effort"
+            cursor = self._conn.cursor()
+            cursor.row_factory = sqlite3.Row
+            rows = cursor.execute(
+                "SELECT ts, base_url, model, input_tokens, cache_read_tokens,"
+                " cache_write_tokens, output_tokens, status, cost_usd,"
+                " client_protocol, upstream_protocol, reasoning_effort, duration_ms, ttft_ms,"
+                f" ({_TPS_SAMPLE_SQL}) AS tps_eligible"
                 f" FROM requests WHERE {where} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
                 args + [limit, offset],
             ).fetchall()
-        return [
-            {"ts": r[0], "base_url": r[1], "model": r[2], "input_tokens": r[3],
-             "cache_read_tokens": r[4], "cache_write_tokens": r[5],
-             "output_tokens": r[6], "status": r[7], "cost_usd": r[8],
-             "client_protocol": r[9], "upstream_protocol": r[10],
-             "reasoning_effort": r[11]}
-            for r in rows
-        ], total
+        items = []
+        for row in rows:
+            item = dict(row)
+            if item.pop("tps_eligible"):
+                tps, estimated = _decode_tps(
+                    item["output_tokens"], item["duration_ms"], item["ttft_ms"])
+                item["tps"] = round(tps, 1)
+                item["tps_estimated"] = estimated
+            else:
+                item["tps"] = None
+                item["tps_estimated"] = False
+            items.append(item)
+        return items, total
 
     def model_tps(self, start_ts: int, end_ts: int, samples: int = 5,
                   base_url: str | None = None) -> list[dict]:
@@ -315,23 +339,14 @@ class StatsDb:
                 "         ROW_NUMBER() OVER (PARTITION BY model ORDER BY id DESC) AS rn"
                 "  FROM requests"
                 "  WHERE ts >= ? AND ts < ? AND (? IS NULL OR base_url = ?)"
-                "    AND status = 200 AND output_tokens > 0"
-                "    AND duration_ms IS NOT NULL AND duration_ms > 0"
-                "    AND duration_ms >= output_tokens"
+                f"    AND {_TPS_SAMPLE_SQL}"
                 ") WHERE rn <= ?",
                 (start_ts, end_ts, base_url, base_url, samples),
             ).fetchall()
         by_model: dict[str, list[tuple[float, int | None]]] = {}
         for model, out_tokens, duration_ms, ttft_ms in rows:
-            if ttft_ms is not None and 0 < ttft_ms < duration_ms:
-                decode_s = (duration_ms - ttft_ms) / 1000.0
-            else:
-                # No usable ttft (non-streaming): subtract the assumed observed
-                # TTFT when the duration exceeds it, else divide by the whole
-                # duration.
-                offset = _ASSUMED_TTFT_MS if duration_ms > _ASSUMED_TTFT_MS else 0
-                decode_s = (duration_ms - offset) / 1000.0
-            by_model.setdefault(model, []).append((out_tokens / decode_s, ttft_ms))
+            tps, _ = _decode_tps(out_tokens, duration_ms, ttft_ms)
+            by_model.setdefault(model, []).append((tps, ttft_ms))
         result = []
         for model, entries in by_model.items():
             if len(entries) < samples:

@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 
 const js = readFileSync(new URL("../gateway/static/dashboard.js", import.meta.url), "utf8");
 const source = js.split("// USAGE-START")[1].split("// USAGE-END")[0];
-const { analyzeDay, metricView, tpsWidths, endpointSeries } = new Function(
-  source + "\nreturn { analyzeDay, metricView, tpsWidths, endpointSeries }",
+const { analyzeDay, metricView, tpsWidths, endpointSeries, tpsText, latency, durationText } = new Function(
+  source + "\nreturn { analyzeDay, metricView, tpsWidths, endpointSeries, tpsText, latency, durationText }",
 )();
 const a = "provider/test,a";
 const b = "__proto__";
@@ -45,6 +45,16 @@ assert.deepEqual(tpsWidths([100, 10, 1], false), [100, 10, 1]);
 const widths = tpsWidths([100, 10, 1], true);
 assert.ok(widths[0] === 100 && widths[1] > widths[2] && widths[2] > 1);
 assert.deepEqual(tpsWidths([0], true), [0]);
+// A request can have an estimated speed or no usable speed at all.
+assert.equal(tpsText({ tps: 100, tps_estimated: true }), "≈100.0");
+assert.equal(tpsText({ tps: 66.7, tps_estimated: false }), "66.7");
+assert.equal(tpsText({ tps: null }), "—");
+assert.equal(tpsText({ tps: 42 }), "42.0");
+assert.equal(latency({ avg_ttft_ms: 300.5 }), "301 ms");
+assert.equal(durationText(null), "—");
+assert.equal(durationText(0), "0 ms");
+assert.equal(durationText(500), "500 ms");
+assert.equal(durationText(12350), "12.35 s");
 // Endpoint summary sparklines and the expanded chart must use the same time buckets.
 const rows = [
   { ts: 120, model: b, input: 2, cache_read: 0, cache_write: 0, output: 1 },

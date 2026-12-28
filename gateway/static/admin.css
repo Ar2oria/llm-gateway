@@ -2350,6 +2350,22 @@ button.danger:hover {
 #requests-filters {
   gap: 10px;
 }
+#req-columns {
+  width: auto;
+}
+#req-columns .model-options {
+  left: auto;
+  right: 0;
+  width: min(344px, 88vw);
+}
+#req-columns .between {
+  padding: 4px 8px 10px;
+}
+#req-columns .model-items {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px;
+}
 .request-scope {
   display: flex;
   gap: 10px;
@@ -2408,11 +2424,24 @@ button.danger:hover {
 #requests-table-wrap tbody tr:hover {
   background: var(--hover);
 }
-#requests-table-wrap td:nth-child(2),
-#requests-table-wrap td:nth-child(3) {
+#requests-table-wrap .request-name {
+  min-width: 112px;
   max-width: 225px;
   overflow-wrap: anywhere;
   white-space: normal;
+}
+@media (max-width: 550px) {
+  .request-log td,
+  .request-log th {
+    padding-inline: 4px;
+  }
+  #requests-table-wrap td:first-child {
+    white-space: normal;
+    min-width: 78px;
+  }
+  #requests-table-wrap .request-name {
+    min-width: 72px;
+  }
 }
 #app .card-sums {
   display: block;

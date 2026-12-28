@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LLM Gateway · 接入点管理</title>
-<link rel="stylesheet" href="/static/admin.css">
+<link rel="stylesheet" href="/static/admin.css?v=3">
 <style>
   .badge.news { background: color-mix(in srgb,var(--danger) 10%,transparent); color: var(--danger); border: 1px solid var(--danger); }
   .pick-new-col { flex: 0 0 34px; display: flex; justify-content: center; align-self: center; }
@@ -73,8 +73,6 @@
   .req-time-group { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
   .requests-totals-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; }
   #requests-table-wrap { overflow-x: auto; }
-  #requests-table-wrap table { min-width: 1120px; }
-  #requests-table-wrap .protocol-cell { white-space: nowrap; font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
   #list-content th.sortable { cursor: pointer; user-select: none; }
   #list-content th.sortable:hover { color: var(--accent); }
   .pick-toolbar { display: flex; align-items: center; gap: 12px; position: sticky; top: 0; background: var(--card); padding: 6px 6px 8px; border-bottom: 1px solid var(--border); z-index: 1; font-size: 13px; color: var(--muted); }
@@ -201,7 +199,16 @@
  <div id="requests-view" class="other request-log" hidden>
     <div class="between title"><h1>请求明细</h1><button class="link" id="requests-back"></button></div>
     <div class="requests-filters" id="requests-filters"></div>
-    <div class="requests-totals-row"><div id="requests-totals" class="card-sums"></div></div>
+    <div class="requests-totals-row">
+      <div id="requests-totals" class="card-sums"></div>
+      <details class="model-filter end" id="req-columns">
+        <summary><span>显示列</span></summary>
+        <div class="model-options">
+          <div class="between"><small>可选列</small><button type="button" class="link">恢复默认</button></div>
+          <div class="model-items"></div>
+        </div>
+      </details>
+    </div>
     <div id="requests-table-wrap"></div>
     <div id="requests-more" role="status" aria-live="polite"></div>
   </div>
@@ -1971,9 +1978,10 @@ function loadRequests() {
   const observer = new IntersectionObserver(entries => {
     if (entries.some(entry => entry.isIntersecting)) loadNext();
   }, { rootMargin: "0px 0px 400px 0px" });
-  const sizing = new ResizeObserver(() => {
+  function updateTableWidth() {
     wrap.classList.toggle("fits", wrap.scrollWidth <= wrap.clientWidth);
-  });
+  }
+  const sizing = new ResizeObserver(updateTableWidth);
   sizing.observe(wrap);
   stopRequests = () => {
     observer.disconnect();
@@ -1982,13 +1990,24 @@ function loadRequests() {
     stopRequests = null;
   };
 
+  // Changing columns must keep the current scroll session and its pagination cursor.
+  const loaded = [];
+  let columns = requestColumns(selectedRequestKeys());
+  columnMenu.addEventListener("change", () => {
+    columns = requestColumns(selectedRequestKeys());
+    if (!loaded.length) return;
+    wrap.replaceChildren();
+    appendRequestRows(loaded, columns);
+    updateTableWidth();
+  }, { signal: controller.signal });
+
   let loading = false, finished = false;
-  let offset = 0, previousTotal = null, initialTotal = 0, loaded = 0;
+  let offset = 0, previousTotal = null, initialTotal = 0;
   async function loadNext() {
     if (loading || finished || controller.signal.aborted) return;
     loading = true;
     observer.unobserve(more);
-    more.textContent = loaded ? "正在加载更多记录…" : "正在读取请求记录…";
+    more.textContent = loaded.length ? "正在加载更多记录…" : "正在读取请求记录…";
     params.set("offset", String(offset));
     try {
       const data = await api("GET", "/admin/api/requests?" + params, undefined, controller.signal);
@@ -1998,18 +2017,19 @@ function loadRequests() {
         initialTotal = data.total;
         renderRequestsTotals(data.totals);
       }
-      appendRequestRows(batch.items);
-      loaded += batch.items.length;
+      appendRequestRows(batch.items, columns);
+      loaded.push(...batch.items);
       offset = batch.offset;
       previousTotal = data.total;
       finished = !batch.more;
-      const progress = finished ? "已加载全部 " + loaded + " 条" : "已加载 " + loaded + " / " + initialTotal + " 条";
-      more.textContent = loaded ? progress : "";
+      const count = loaded.length;
+      const progress = finished ? `已加载全部 ${count} 条` : `已加载 ${count} / ${initialTotal} 条`;
+      more.textContent = count ? progress : "";
       if (data.total > initialTotal) more.textContent += " · 有新请求，刷新查看";
       if (!finished) observer.observe(more);
     } catch (err) {
       if (controller.signal.aborted) return;
-      more.textContent = (loaded ? "加载更多记录失败" : "查询失败") + " · " + err.message;
+      more.textContent = (loaded.length ? "加载更多记录失败" : "查询失败") + " · " + err.message;
       more.appendChild(actionBtn("重试", loadNext, "link"));
     } finally {
       loading = false;
@@ -2046,6 +2066,47 @@ function reasoningEffortLabel(item) {
   const effort = String(item && item.reasoning_effort || "").trim();
   return effort || "—";
 }
+
+function requestTimeLabel(item) {
+  const ts = new Date(item.ts * 1000);
+  const pad = n => String(n).padStart(2, "0");
+  return `${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())} ` +
+    `${pad(ts.getHours())}:${pad(ts.getMinutes())}:${pad(ts.getSeconds())}`;
+}
+
+const defaultRequestColumns = [
+  { label: "时间", value: requestTimeLabel },
+  { label: "模型", className: "request-name", value: it => it.model },
+  { label: "思考强度", className: "mono", value: it => reasoningEffortLabel(it) },
+  { label: "总耗时", title: "从向上游发出请求到响应结束的耗时", value: it => durationText(it.duration_ms) },
+  { label: "总 Token", title: "输入（含缓存读写）+ 输出",
+    value: it => num(it.input_tokens + it.cache_read_tokens + it.cache_write_tokens + it.output_tokens) },
+];
+const optionalRequestColumns = [
+  { key: "ttft_ms", label: "TTFT", title: "从发出请求到收到首个有效内容增量的耗时",
+    value: it => durationText(it.ttft_ms) },
+  { key: "tps", label: "TPS", title: "每秒输出的 Token 数，≈ 表示缺少有效 TTFT 时的估算值",
+    value: it => tpsText(it) },
+  { key: "input_tokens", label: "输入", value: it => num(it.input_tokens) },
+  { key: "output_tokens", label: "输出", value: it => num(it.output_tokens) },
+  { key: "cache_read_tokens", label: "缓存读", value: it => num(it.cache_read_tokens) },
+  { key: "cache_write_tokens", label: "缓存写", value: it => num(it.cache_write_tokens) },
+  { key: "status", label: "状态", value: it => it.status },
+  { key: "cost_usd", label: "成本", value: it => it.cost_usd == null ? "—" : "$" + it.cost_usd.toFixed(4) },
+  { key: "base_url", label: "接入点", className: "request-name", value: it => it.base_url },
+  { key: "protocol", label: "协议（请求 → 实际）", className: "mono", value: it => protocolFlowLabel(it) },
+];
+
+function requestColumns(keys) {
+  const columns = [...defaultRequestColumns];
+  for (const col of optionalRequestColumns) {
+    if (!keys.includes(col.key)) continue;
+    if (col.key === "base_url") columns.splice(1, 0, col);
+    else columns.push(col);
+  }
+  return columns;
+}
+
 // Rows are ordered newest first. New arrivals shift the offset while scrolling.
 // Skip the overlap without comparing cell values (two requests can be identical).
 function requestBatch(offset, previousTotal, data) {
@@ -2056,7 +2117,42 @@ function requestBatch(offset, previousTotal, data) {
 }
 // REQUESTS-DETAIL-END
 
-function appendRequestRows(items) {
+const columnMenu = document.getElementById("req-columns");
+
+function selectedRequestKeys() {
+  return Array.from(columnMenu.querySelectorAll("input:checked"), input => input.value);
+}
+
+function initRequestColumns() {
+  const storageKey = "admin.requestColumns";
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch {}
+  const list = columnMenu.querySelector(".model-items");
+  for (const col of optionalRequestColumns) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.value = col.key;
+    input.checked = Array.isArray(saved) && saved.includes(col.key);
+    label.append(input, col.label);
+    list.appendChild(label);
+  }
+  columnMenu.onchange = () => {
+    try { localStorage.setItem(storageKey, JSON.stringify(selectedRequestKeys())); } catch {}
+  };
+  columnMenu.querySelector("button").onclick = () => {
+    for (const input of list.querySelectorAll("input")) input.checked = false;
+    columnMenu.dispatchEvent(new Event("change"));
+  };
+  columnMenu.onkeydown = e => {
+    if (e.key === "Escape" && columnMenu.open) {
+      columnMenu.open = false;
+      columnMenu.querySelector("summary").focus({ preventScroll: true });
+    }
+  };
+}
+
+function appendRequestRows(items, columns) {
   const wrap = document.getElementById("requests-table-wrap");
   let tbody = wrap.querySelector("tbody");
   if (!items.length) {
@@ -2065,32 +2161,23 @@ function appendRequestRows(items) {
   }
   if (!tbody) {
     const table = document.createElement("table");
-    const thead = document.createElement("thead");
-    thead.innerHTML = "<tr><th>时间</th><th>接入点</th><th>模型</th><th>协议（请求 → 实际）</th><th>思考强度</th><th>输入</th><th>缓存读</th><th>缓存写</th><th>输出</th><th>状态</th><th>成本</th></tr>";
-    table.appendChild(thead);
+    const header = table.createTHead().insertRow();
+    for (const col of columns) {
+      const th = document.createElement("th");
+      th.textContent = col.label;
+      if (col.title) th.title = col.title;
+      header.appendChild(th);
+    }
     tbody = table.createTBody();
     wrap.replaceChildren(table);
   }
   const fragment = document.createDocumentFragment();
   for (const it of items) {
     const tr = document.createElement("tr");
-    const ts = new Date(it.ts * 1000);
-    const timeStr = ts.getFullYear() + "-" + String(ts.getMonth() + 1).padStart(2, "0") + "-"
-      + String(ts.getDate()).padStart(2, "0") + " " + String(ts.getHours()).padStart(2, "0")
-      + ":" + String(ts.getMinutes()).padStart(2, "0") + ":" + String(ts.getSeconds()).padStart(2, "0");
-    const cells = [
-      timeStr, it.base_url, it.model,
-      protocolFlowLabel(it), reasoningEffortLabel(it),
-      String(it.input_tokens), String(it.cache_read_tokens), String(it.cache_write_tokens),
-      String(it.output_tokens), String(it.status),
-      it.cost_usd === null ? "—" : "$" + it.cost_usd.toFixed(4),
-    ];
-    for (let i = 0; i < cells.length; i++) {
-      const c = cells[i];
-      const td = document.createElement("td");
-      td.textContent = c;
-      if (i === 3 || i === 4) td.className = "protocol-cell";
-      tr.appendChild(td);
+    for (const col of columns) {
+      const td = tr.insertCell();
+      td.textContent = col.value(it);
+      if (col.className) td.className = col.className;
     }
     fragment.appendChild(tr);
   }
@@ -2172,6 +2259,7 @@ function renderRequestsFilters() {
   wrap.appendChild(queryBtn);
 }
 
+initRequestColumns();
 document.getElementById("add-endpoint-btn").addEventListener("click", () => openEndpointModal(null));
 document.getElementById("reload-compatibility").addEventListener("click", async () => {
   try {
@@ -2198,7 +2286,7 @@ document.getElementById("tps-scale").onclick = e => {
 };
 
 </script>
-<script src="/static/dashboard.js"></script>
+<script src="/static/dashboard.js?v=2"></script>
 <script src="/static/scene.js?v=10"></script>
 <script>boot(location.hash ? tabFromHash(location.hash) : "overview")</script>
 </body>

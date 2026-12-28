@@ -1,4 +1,4 @@
-// Pure-function tests for request-detail protocol/effort labels in admin.html.
+// Pure-function tests for request-detail columns, labels and pagination.
 // Run: node tests/requests_detail_test.mjs
 
 import { readFileSync } from "node:fs";
@@ -11,8 +11,30 @@ if (!m) {
   process.exit(1);
 }
 
-const { protocolFlowLabel, reasoningEffortLabel, requestBatch } =
-  new Function(m[1] + "\nreturn { protocolFlowLabel, reasoningEffortLabel, requestBatch };")();
+const dashboard = readFileSync(new URL("../gateway/static/dashboard.js", import.meta.url), "utf8");
+const formatters = dashboard.split("// USAGE-START")[1].split("// USAGE-END")[0];
+const { protocolFlowLabel, reasoningEffortLabel, requestBatch, requestColumns } =
+  new Function(formatters + "\n" + m[1] +
+    "\nreturn { protocolFlowLabel, reasoningEffortLabel, requestBatch, requestColumns };")();
+
+const defaults = ["时间", "模型", "思考强度", "总耗时", "总 Token"];
+const labels = keys => requestColumns(keys).map(col => col.label);
+assert.deepEqual(labels([]), defaults);
+assert.deepEqual(labels(["tps", "ttft_ms", "tps", "unknown"]), [...defaults, "TTFT", "TPS"]);
+assert.deepEqual(labels(["status"]), [...defaults, "状态"]);
+assert.deepEqual(labels(["status", "base_url", "ttft_ms"]),
+  ["时间", "接入点", "模型", "思考强度", "总耗时", "总 Token", "TTFT", "状态"]);
+assert.deepEqual(labels([]), defaults);
+
+const item = {
+  ts: new Date(2026, 0, 2, 3, 4, 5).getTime() / 1000,
+  base_url: "https://upstream.example", model: "m1", reasoning_effort: "high", duration_ms: 5000, ttft_ms: null,
+  tps: 100, tps_estimated: true, input_tokens: 1000, cache_read_tokens: 300,
+  cache_write_tokens: 20, output_tokens: 200, cost_usd: null,
+};
+assert.equal(requestColumns(["base_url"])[1].value(item), "https://upstream.example");
+assert.deepEqual(requestColumns(["ttft_ms", "tps", "cost_usd"]).map(col => col.value(item)),
+  ["2026-01-02 03:04:05", "m1", "high", "5.00 s", "1,520", "—", "≈100.0", "—"]);
 
 // New requests arrive at the front while we scroll through older records.
 const first = requestBatch(0, null, { total: 5, items: [5, 4] });

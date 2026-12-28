@@ -2,6 +2,7 @@ import datetime
 from urllib.parse import quote
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from gateway.app import build_app
@@ -149,6 +150,33 @@ def test_requests_list(tmp_path):
     resp = client.get(f"/admin/api/requests?from={day}T00:00&to={day}T23:59")
     assert resp.status_code == 200
     assert resp.json()["total"] == 3
+
+
+@pytest.mark.parametrize("duration_ms,ttft_ms,output,status,tps,estimated", [
+    (2000, 500, 100, 200, 66.7, False),
+    (5000, None, 200, 200, 100.0, True),
+    (3000, None, 300, 200, 100.0, True),
+    (1000, None, 50, 200, 50.0, True),
+    (5000, 5000, 100, 200, 50.0, True),
+    (None, None, 100, 200, None, False),
+    (0, None, 100, 200, None, False),
+    (2000, 500, 0, 200, None, False),
+    (2000, 500, 100, 502, None, False),
+    (100, 50, 101, 200, None, False),
+])
+def test_request_timing_and_decode_speed(tmp_path, duration_ms, ttft_ms, output,
+                                         status, tps, estimated):
+    client, db, _ = make_client(tmp_path)
+    day, start = _today_range()
+    _seed(db, start, o=output, status=status, duration_ms=duration_ms, ttft_ms=ttft_ms)
+
+    resp = client.get(f"/admin/api/requests?from={day}&to={day}")
+    assert resp.status_code == 200
+    item, = resp.json()["items"]
+    assert item["duration_ms"] == duration_ms
+    assert item["ttft_ms"] == ttft_ms
+    assert item["tps"] == tps
+    assert item["tps_estimated"] is estimated
 
 
 def test_requests_validation(tmp_path):

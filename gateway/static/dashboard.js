@@ -244,18 +244,22 @@ function blendFlow(from, to, t) {
     };
   });
 }
-// USAGE-END
 
 const num = (v) => v.toLocaleString("en-US");
 const compact = (v) =>
   v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : v >= 1000 ? (v / 1000).toFixed(1) + "K" : num(v);
 const percent = (v) => (v === null ? "—" : (v * 100).toFixed(1) + "%");
 const money = (v, digits = 2) => "$" + v.toFixed(v > 0 && v < 0.01 ? 6 : digits);
-const tpsText = (p) => (p ? p.tps.toFixed(1) : "—");
-function latency(p) {
-  const ms = p?.avg_ttft_ms;
+function tpsText(p) {
+  if (p?.tps == null) return "—";
+  return (p.tps_estimated ? "≈" : "") + p.tps.toFixed(1);
+}
+function durationText(ms) {
   return ms == null ? "—" : ms >= 1000 ? (ms / 1000).toFixed(2) + " s" : Math.round(ms) + " ms";
 }
+const latency = (p) => durationText(p?.avg_ttft_ms);
+// USAGE-END
+
 function dayOffset(days) {
   const d = new Date();
   d.setDate(d.getDate() + days);
