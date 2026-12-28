@@ -533,7 +533,7 @@ main {
 .endnote {
   margin-top: 28px;
   display: flex;
-  justify-content: space-between;
+  justify-content: flex-end;
   padding-top: 16px;
   border-top: 1px solid var(--line);
   font-size: 12px;
@@ -2070,7 +2070,6 @@ button.danger:hover {
 }
 #app .endnote {
   margin-bottom: 10px;
-  gap: 14px;
 }
 #app .other {
   min-height: 60vh;

@@ -655,11 +655,15 @@ def test_chart_js_served(tmp_path):
     assert b"Chart" in resp.content
 
 
-def test_admin_page_has_stats_tab(tmp_path):
+def test_admin_stats_entry_is_in_usage_not_footer(tmp_path):
     client, _ = make_app(tmp_path)
-    resp = client.get("/admin")
-    assert 'id="tab-stats"' in resp.text
-    assert 'src="/static/chart.umd.min.js"' in resp.text
+    html = client.get("/admin").text
+    footer = html.split("<footer", 1)[1].split("</footer>", 1)[0]
+    assert "详细统计" not in footer
+    assert 'id="reload-compatibility"' in footer
+    assert 'id="stats-view"' in html
+    assert 'src="/static/chart.umd.min.js"' in html
+    assert "switchTab('stats')" in client.get("/static/dashboard.js").text
 
 
 def test_admin_page_has_request_protocol_and_effort_columns(tmp_path):

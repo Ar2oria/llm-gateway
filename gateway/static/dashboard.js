@@ -1167,7 +1167,7 @@ function bindModelDropdown(menu, selected, onChange) {
 
 function detailRequests(i) {
   const name = modelChoices(detailUrl)[i];
-  openRequests(detailUrl, beginDate, endDate, name === undefined ? modelFilter : [name]);
+  if (name !== undefined) openRequests(detailUrl, beginDate, endDate, [name]);
 }
 function modelPage() {
   const names = modelChoices(detailUrl);
@@ -1182,7 +1182,7 @@ function modelPage() {
  <div class="between title"><h1>${detailUrl ? escapeHtml(endpointLabel(detailUrl)) : "全部接入点"}</h1><div class="row detail-controls">
  <select aria-label="选择接入点" onchange="showEndpoint(Number(this.value))"><option value="-1">全部接入点</option>${options}</select>
  ${modelDropdown(names)}
- ${dateFields()}${refreshControl()}${action("请求明细", "detailRequests()", "btn primary")}</div></div>
+ ${dateFields()}${refreshControl()}</div></div>
  <div id="model-results"></div></div>`;
   bindModelDropdown($("#model-filter"), modelFilter, (selected) => {
     modelFilter = selected;
