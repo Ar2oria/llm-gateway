@@ -7,6 +7,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 from pathlib import Path
+from statistics import median
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS requests (
@@ -297,7 +298,7 @@ class StatsDb:
 
     def model_tps(self, start_ts: int, end_ts: int, samples: int = 5,
                   base_url: str | None = None) -> list[dict]:
-        """Average decode tokens/second over each model's last `samples` requests
+        """Median decode TPS and TTFT over each model's last `samples` requests
         (within [start_ts, end_ts)). Decode TPS = output / (duration - ttft) —
         excluding time-to-first-token so short responses aren't skewed by TTFT.
         Rows without ttft (non-streaming — TTFT unobservable) subtract an
@@ -305,8 +306,8 @@ class StatsDb:
         duration doesn't exceed it.
 
         Models with fewer than `samples` usable requests (status 200, output>0,
-        duration recorded) are omitted. avg_ttft_ms is None when no sampled
-        row has ttft (and now includes queueing time — every TTFT is counted)."""
+        duration recorded) are omitted. The legacy API key avg_ttft_ms holds
+        the median observed TTFT (including queueing), or None if missing."""
         with self._lock:
             rows = self._conn.execute(
                 "SELECT model, output_tokens, duration_ms, ttft_ms FROM ("
@@ -339,10 +340,9 @@ class StatsDb:
             ttfts = [t for _, t in recent if t is not None]
             result.append({
                 "model": model,
-                "tps": round(sum(tps for tps, _ in recent) / len(recent), 1),
+                "tps": round(median(tps for tps, _ in recent), 1),
                 "samples": len(recent),
-                "avg_ttft_ms": (round(sum(ttfts) / len(ttfts), 1)
-                                if ttfts else None),
+                "avg_ttft_ms": float(median(ttfts)) if ttfts else None,
             })
         result.sort(key=lambda r: r["tps"], reverse=True)
         return result

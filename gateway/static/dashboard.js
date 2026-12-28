@@ -474,7 +474,7 @@ function speedPanel() {
   const list = homeModels(),
     max = Math.max(1, ...list.map((item) => dailySpeed.get(item.name).tps));
   const heading = `<div class="group"><h2>模型性能</h2><div class="row">${action(tpsLogScale ? "对数刻度" : "线性刻度", "toggleScale()", "scale")}${link("全部模型", "showEndpoint(-1)")}</div></div>
- <div class="statrow heading"><span>模型</span><button onclick="sortSpeed('ttft')">平均 TTFT ${speedSort === "ttft" ? "↑" : ""}</button><button onclick="sortSpeed('tps')">输出速度 (tok/s) ${speedSort === "tps" ? "↓" : ""}</button></div>`;
+ <div class="statrow heading"><span>模型</span><button onclick="sortSpeed('ttft')">TTFT ${speedSort === "ttft" ? "↑" : ""}</button><button onclick="sortSpeed('tps')">输出速度 (tok/s) ${speedSort === "tps" ? "↓" : ""}</button></div>`;
   if (!list.length)
     return (
       heading +
@@ -489,7 +489,7 @@ function speedPanel() {
         return `<button class="statrow" title="${escapeHtml(name)} · ${p.samples} 次采样" onclick="openPerformance(${i})"><span class="cell">${icon("cube")}<span>${escapeHtml(name)}</span></span><span>${latency(p)}</span><div class="speed"><div class="track"><div class="fill" style="width:${width}%"></div></div><span>${tpsText(p)}</span></div></button>`;
       })
       .join("") +
-    '<div class="note">按请求量选取有采样的前 5 个模型 · 今日最近 5 次有效请求均值</div>'
+    '<div class="note">按请求量选取有采样的前 5 个模型 · 两项均取今日最近 5 次有效请求的中位数</div>'
   );
 }
 function sortSpeed(key) {
@@ -1149,8 +1149,8 @@ function renderModelResults(names) {
     })
     .join("");
   $("#model-results").innerHTML = `${summary(summarize(filtered))}${chartShell()}
- <div class="between"><h2>按模型比较</h2><small>${speedError ? "暂时无法读取模型性能" : "TTFT 和输出速度按结束日期当天最近 5 次有效请求计算"}</small></div>
- ${table(["模型", "请求量", "Token 用量", "成本", "命中率", "平均 TTFT", "输出速度 (tok/s)", ""], body)}`;
+ <div class="between"><h2>按模型比较</h2><small>${speedError ? "暂时无法读取模型性能" : "TTFT 和输出速度取结束日期当天最近 5 次有效请求的中位数"}</small></div>
+ ${table(["模型", "请求量", "Token 用量", "成本", "命中率", "TTFT", "输出速度 (tok/s)", ""], body)}`;
   usageChart(filtered, "model");
 }
 function toggleModel(index) {

@@ -1659,7 +1659,7 @@ function renderModelTps(rows) {
       },
       plugins: {
         legend: { display: false },
-        title: { display: true, text: "模型解码速度（最近 5 次请求平均）· 点击查看 token 构成" },
+        title: { display: true, text: "模型解码速度（最近 5 次有效请求的中位数）· 点击查看 token 构成" },
         tooltip: {
           callbacks: {
             label: (ctx) => {
@@ -1668,7 +1668,7 @@ function renderModelTps(rows) {
                 : (r.avg_ttft_ms >= 1000 ? (r.avg_ttft_ms / 1000).toFixed(2) + " s"
                                          : Math.round(r.avg_ttft_ms) + " ms");
               return [(Math.round(ctx.parsed.x * 10) / 10) + " tokens/s",
-                      "平均 TTFT: " + ttft,
+                      "TTFT 中位数: " + ttft,
                       "采样: 最近 " + r.samples + " 次"];
             },
           },

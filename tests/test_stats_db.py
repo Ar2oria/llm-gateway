@@ -208,6 +208,29 @@ def test_model_tps_samples_and_order(tmp_path):
     ]
 
 
+def test_model_tps_uses_median_when_decode_time_is_tiny(tmp_path):
+    db = StatsDb(tmp_path / "usage.db")
+    # The 8 ms decode produces 16,500 tok/s, pulling the mean up to 3,699.0.
+    for out, dur, ttft in ((132, 1968, 1960), (302, 2469, 2168), (349, 2602, 1691),
+                           (942, 7024, 3319), (454, 3145, 1864)):
+        db.insert(ts=1000, base_url="https://a", model="m1", input_tokens=1,
+                  cache_read_tokens=0, cache_write_tokens=0, output_tokens=out,
+                  status=200, duration_ms=dur, ttft_ms=ttft)
+    assert db.model_tps(0, 2000) == [
+        {"model": "m1", "tps": 383.1, "samples": 5, "avg_ttft_ms": 1960.0}
+    ]
+
+
+def test_model_tps_ttft_median_uses_only_observed_times(tmp_path):
+    db = StatsDb(tmp_path / "usage.db")
+    for ttft in (None, 200, 951, 300, 301):
+        db.insert(ts=1000, base_url="https://a", model="m1", input_tokens=1,
+                  cache_read_tokens=0, cache_write_tokens=0, output_tokens=100,
+                  status=200, duration_ms=2000, ttft_ms=ttft)
+    # Four observations: the midpoint of 300 and 301, not a synthetic TTFT.
+    assert db.model_tps(0, 2000)[0]["avg_ttft_ms"] == 300.5
+
+
 def test_model_tps_requires_five_samples(tmp_path):
     db = StatsDb(tmp_path / "usage.db")
     base = 1786320000
@@ -260,9 +283,7 @@ def test_model_tps_no_ttft_offset_collapses_at_three_seconds(tmp_path):
     assert rows == [{"model": "m1", "tps": 100.0, "samples": 5, "avg_ttft_ms": None}]
 
 
-def test_model_tps_excludes_ttft_outliers(tmp_path):
-    # Queueing time IS part of TTFT: even rows with very large TTFT (>10s)
-    # are counted in both TPS and avg_ttft (no outlier exclusion).
+def test_model_tps_includes_long_ttfts_in_latest_five(tmp_path):
     db = StatsDb(tmp_path / "usage.db")
     base = 1786320000
     # 5 healthy samples: decode tps = 100/(1.0-0.2) = 125 each; ttft 200ms
@@ -270,17 +291,13 @@ def test_model_tps_excludes_ttft_outliers(tmp_path):
         db.insert(ts=base, base_url="https://a", model="m1", input_tokens=1,
                   cache_read_tokens=0, cache_write_tokens=0, output_tokens=100,
                   status=200, duration_ms=1000, ttft_ms=200)
-    # 2 large-TTFT rows: 12s TTFT is queueing, still counted.
-    # Most recent 5 rows are now [outlier, outlier, healthy, healthy, healthy]
-    # so the average includes them.
-    for _ in range(2):
+    # Three queued requests now form a majority in the latest five, not all eight.
+    for _ in range(3):
         db.insert(ts=base, base_url="https://a", model="m1", input_tokens=1,
                   cache_read_tokens=0, cache_write_tokens=0, output_tokens=100,
                   status=200, duration_ms=20000, ttft_ms=12000)
     rows = db.model_tps(base, base + 3600)
-    # 2 outliers: 100/(20-12)=12.5 each; 3 healthy: 125 each
-    # tps = (12.5*2 + 125*3)/5 = 80.0; avg_ttft = (12000*2+200*3)/5 = 4920
-    assert rows == [{"model": "m1", "tps": 80.0, "samples": 5, "avg_ttft_ms": 4920.0}]
+    assert rows == [{"model": "m1", "tps": 12.5, "samples": 5, "avg_ttft_ms": 12000.0}]
 
 
 def test_model_tps_short_output_high_ratio_not_outlier(tmp_path):

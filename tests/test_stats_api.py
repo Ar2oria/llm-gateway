@@ -198,13 +198,12 @@ def test_model_tps_endpoint(tmp_path):
     client, db, worker = make_client(tmp_path)
     day, start = _today_range()
     # gpt-4o: 5 samples; decode tps = out/(dur-ttft)
-    #   (100/(2.0-0.5), 200/(4.0-0.5), 300/(2.0-0.5), 100/(2.0-0.5), 100/(2.0-0.5))
-    #   = (66.7, 57.1, 200, 66.7, 66.7) -> avg 91.4; avg ttft = 500
+    #   (66.7, 57.1, 200, 66.7, 66.7) -> median 66.7; median TTFT = 500 ms
     _seed(db, start, model="gpt-4o", o=100, duration_ms=2000, ttft_ms=500, ts_offset=10)
     _seed(db, start, model="gpt-4o", o=200, duration_ms=4000, ttft_ms=500, ts_offset=20)
     _seed(db, start, model="gpt-4o", o=300, duration_ms=2000, ttft_ms=500, ts_offset=30)
     _seed(db, start, model="gpt-4o", o=100, duration_ms=2000, ttft_ms=500, ts_offset=40)
-    _seed(db, start, model="gpt-4o", o=100, duration_ms=2000, ttft_ms=500, ts_offset=50)
+    _seed(db, start, model="gpt-4o", o=100, duration_ms=2450, ttft_ms=950, ts_offset=50)
     # claude-sonnet: only 2 samples -> omitted
     _seed(db, start, model="claude-sonnet", o=100, duration_ms=1000, ts_offset=60,
           base_url="https://anthropic.example")
@@ -213,7 +212,7 @@ def test_model_tps_endpoint(tmp_path):
     resp = client.get(f"/admin/api/stats/model-tps?date={day}")
     assert resp.status_code == 200
     data = resp.json()
-    assert data == [{"model": "gpt-4o", "tps": 91.4, "samples": 5, "avg_ttft_ms": 500.0}]
+    assert data == [{"model": "gpt-4o", "tps": 66.7, "samples": 5, "avg_ttft_ms": 500.0}]
 
 
 def test_model_tps_requires_date(tmp_path):

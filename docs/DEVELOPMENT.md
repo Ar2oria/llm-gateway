@@ -222,6 +222,9 @@ Formulas:
 - Decode TPS = output ÷ (duration − TTFT)
 - Non-streaming requests have no observable TTFT, so 3 s is assumed when
   estimating TPS (no offset when duration ≤ 3 s).
+- `model-tps` reports the median per-request TPS and the median observed TTFT
+  across each model's latest five eligible requests that day. The legacy field
+  `avg_ttft_ms` holds the TTFT median, or `null` if none were observed.
 
 Read-only APIs (times use the server's local timezone; `to` is inclusive of its
 minute):
