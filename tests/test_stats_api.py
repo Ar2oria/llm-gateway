@@ -384,3 +384,30 @@ def test_day_labels_mixed_subscription_cost(tmp_path):
     data = client.get(f"/admin/api/stats/day?date={day}").json()
     assert data["has_subscription"] is True
     assert data["models"] == ["gpt-4o"]
+
+
+def test_model_tps_subscription_separates_same_name_and_uses_event_time(tmp_path):
+    client, db, _ = make_client(tmp_path)
+    day, start = _today_range()
+    url = f"/admin/api/stats/model-tps?date={day}"
+    codex = "subscription://codex"
+    for i in range(5):
+        _seed(db, start, o=100, duration_ms=2000, ttft_ms=1000, ts_offset=i)
+    for i in range(4):
+        _seed(db, start, base_url=codex, o=200, duration_ms=5000,
+              ttft_ms=[500, 1500, 1000, 1000][i], ts_offset=i+10)
+    api, = client.get(url).json()
+    assert api["tps"] == 100 and api["avg_ttft_ms"] == 1000
+    _seed(db, start, base_url=codex, o=200, duration_ms=5000, ttft_ms=1000, ts_offset=14)
+    _seed(db, start, base_url=codex, o=200, duration_ms=5000, ttft_ms=-3000, ts_offset=16)
+    detail = client.get(f"/admin/api/requests?from={day}&to={day}&limit=1").json()["items"][0]
+    assert (detail["ttft_ms"], detail["tps"], detail["tps_estimated"]) == (3000, 100, True)
+    # A historical response imported later and an unfinished turn are both excluded.
+    _seed(db, start, base_url=codex, o=200, duration_ms=1000, ttft_ms=900, ts_offset=1)
+    _seed(db, start, base_url=codex, o=200, ts_offset=15)
+    results = client.get(url).json()
+    assert len(results) == 2 and results[0] == api
+    assert results[1] == dict(model="gpt-4o", base_url=codex, samples=5,
+                              avg_ttft_ms=1000, tps=50.0, tps_estimated=True)
+    assert client.get(url + "&base_url=" + quote(codex)).json() == results[1:]
+    assert client.get(url + "&base_url=" + quote("https://upstream.example")).json() == [api]

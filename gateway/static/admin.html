@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>LLM Gateway · 接入点管理</title>
-<link rel="stylesheet" href="/static/admin.css?v=4">
+<link rel="stylesheet" href="/static/admin.css?v=7">
 <style>
   .badge.news { background: color-mix(in srgb,var(--danger) 10%,transparent); color: var(--danger); border: 1px solid var(--danger); }
   .pick-new-col { flex: 0 0 34px; display: flex; justify-content: center; align-self: center; }
@@ -1608,28 +1608,11 @@ function renderMetric(updateShare = true) {
 function renderStatsShare(shares, cost) {
   const total = statsData.total[statsMetric];
   const share = $("#stats-share");
-  const amount = cost ? money(total) : compact(total);
-  const titles = shares.map(m => {
-    const value = statsData.models[m.index][statsMetric];
-    return `${escapeHtml(m.name)} · ${cost ? money(value, 6) : num(value) + " Token"} · ${percent(m.share)}`;
-  });
-  let end = 0;
-  const arcs = shares.map((m, i) => {
-    const start = end;
-    end += m.share * 100;
-    const gap = shares.length === 1 ? 0 : Math.min(0.5, m.share * 20);
-    return `<circle data-index="${m.index}" cx="50" cy="50" r="45" pathLength="100" stroke="${statsInk(m.index)}"
-      stroke-dasharray="${end - start - gap} 100" stroke-dashoffset="${-start}"><title>${titles[i]}</title></circle>`;
-  });
-  share.innerHTML = `<div class="share-ring">
-    <svg viewBox="0 0 100 100" aria-hidden="true"><g transform="rotate(-90 50 50)" fill="none" stroke-width="10">${arcs.join("")}</g></svg>
-    <div><strong title="${cost ? money(total, 6) : num(total)}">${amount}</strong><small>${cost ? "USD" : "Tokens"}</small></div></div>
-    <div class="share-labels">${shares.map((m, i) => `<button data-index="${m.index}" title="${titles[i]}" style="--ink:${statsInk(m.index)}">
-      <i></i><span>${escapeHtml(m.name)}</span><b>${percent(m.share)}</b></button>`).join("")}</div>`;
-  share.onclick = e => {
-    const target = e.target.closest("[data-index]");
-    if (target) selectModel(statsData.models[target.dataset.index].name);
-  };
+  const slices = shares.map(m => ({
+    name: m.name, index: m.index, value: statsData.models[m.index][statsMetric], color: statsInk(m.index),
+  }));
+  share.innerHTML = shareContents(slices, total, cost);
+  bindShare(share, index => selectModel(statsData.models[index].name));
 }
 
 function selectModel(name) {
@@ -1660,7 +1643,7 @@ function renderModelDetail() {
   $("#stats-detail-empty").hidden = !!model?.tokens;
   if (model?.tokens) statsChart(canvas, statsData.labels, tokenParts(model));
   for (const row of document.querySelectorAll("#stats-speed button")) {
-    row.setAttribute("aria-pressed", String(Number(row.dataset.index) === sel.selectedIndex));
+    row.setAttribute("aria-pressed", String(!row.hasAttribute("data-subscription") && Number(row.dataset.index) === sel.selectedIndex));
   }
 }
 
@@ -1679,16 +1662,20 @@ function renderModelTps() {
   el.innerHTML = `<div class="speed-row"><span>模型</span><span>TTFT</span><span>Token/s</span></div>
     <div class="speed-items">${rows.map((r, i) => {
       const index = statsData.models.findIndex(m => m.name === r.model);
+      const subscription = r.base_url === CODEX_URL;
       return `<button class="speed-row" data-index="${index}" ${index < 0 ? "disabled" : ""}
+        ${subscription ? "data-subscription" : ""}
         title="${escapeHtml(r.model)} · 最近 ${r.samples} 次有效请求" style="--ink:${statsInk(index < 0 ? i : index)}"
-        aria-pressed="${r.model === $("#model-detail-select").value}">
-        <span>${escapeHtml(r.model)}</span><span>${latency(r)}</span><b>${tpsText(r)}</b>
+        aria-pressed="${!subscription && r.model === $("#model-detail-select").value}">
+        <span class="cell">${performanceLabel(r.model, subscription)}</span><span>${latency(r)}</span><b>${tpsText(r)}</b>
         <i class="track"><i style="width:${widths[i]}%"></i></i>
       </button>`;
     }).join("")}</div><small>最近 ${rows[0].samples} 次有效请求的中位数</small>`;
   el.onclick = e => {
     const row = e.target.closest("button");
     if (!row) return;
+    if (row.hasAttribute("data-subscription"))
+      return openPerformanceModel(statsData.models[Number(row.dataset.index)].name, CODEX_URL);
     $("#model-detail-select").selectedIndex = Number(row.dataset.index);
     renderModelDetail();
   };
@@ -2088,20 +2075,20 @@ const defaultRequestColumns = [
   { label: "时间", value: requestTimeLabel },
   { label: "模型", className: "request-name", value: it => it.model },
   { label: "思考强度", className: "mono", value: it => reasoningEffortLabel(it) },
-  { label: "总耗时", title: "从向上游发出请求到响应结束的耗时", value: it => durationText(it.duration_ms) },
+  { label: "总耗时", title: "从向上游发出请求到响应结束的耗时。Codex 订阅按单次请求时间线估算，扣除等待工具结果的时间", value: it => durationText(it.duration_ms) },
   { label: "总 Token", title: "输入（含缓存读写）+ 输出",
     value: it => num(it.input_tokens + it.cache_read_tokens + it.cache_write_tokens + it.output_tokens) },
 ];
 const optionalRequestColumns = [
-  { key: "ttft_ms", label: "TTFT", title: "从发出请求到收到首个有效内容增量的耗时",
+  { key: "ttft_ms", label: "TTFT", title: "Codex 订阅取首次推理或文本输出的延迟，缺失时按同轮中位数或整轮 TTFT 估算",
     value: it => durationText(it.ttft_ms) },
-  { key: "tps", label: "TPS", title: "每秒输出的 Token 数，≈ 表示缺少有效 TTFT 时的估算值",
+  { key: "tps", label: "TPS", title: "每秒输出的 Token 数，≈ 表示估算值",
     value: it => tpsText(it) },
   { key: "input_tokens", label: "输入", value: it => num(it.input_tokens) },
   { key: "output_tokens", label: "输出", value: it => num(it.output_tokens) },
   { key: "cache_read_tokens", label: "缓存读", value: it => num(it.cache_read_tokens) },
   { key: "cache_write_tokens", label: "缓存写", value: it => num(it.cache_write_tokens) },
-  { key: "status", label: "状态", value: it => it.base_url === CODEX_URL && it.status === 0 ? "—" : it.status },
+  { key: "status", label: "状态", title: "Codex 订阅统一记为 200", value: it => it.status },
   { key: "cost_usd", label: "成本", value: it => {
     if (it.cost_usd == null) return "—";
     if (it.base_url !== CODEX_URL) return "$" + it.cost_usd.toFixed(4);
@@ -2301,7 +2288,7 @@ document.getElementById("tps-scale").onclick = e => {
 };
 
 </script>
-<script src="/static/dashboard.js?v=3"></script>
+<script src="/static/dashboard.js?v=5"></script>
 <script src="/static/scene.js?v=10"></script>
 <script>boot(location.hash ? tabFromHash(location.hash) : "overview")</script>
 </body>

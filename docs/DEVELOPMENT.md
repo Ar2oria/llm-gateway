@@ -167,11 +167,28 @@ keys). Keep the gateway on `127.0.0.1`; use an SSH tunnel for remote access.
 
 The subscription task watches both sessions and archived_sessions under CODEX_HOME.
 Each enable cycle replays the latest ten distinct threads by mtime, then follows
-all changes and checks metadata every ten minutes. A matching provider and a
+directory events. Every five seconds it checks the metadata of known plain
+JSONL files, including inactive threads that may have resumed. This covers
+writers that keep their file open. The ten-minute directory scan also discovers
+missed creations and moves. A matching provider and a
 recognized plan in the same turn are required. Import uses only per-response
 token_usage_record entries, with a unique partial index on (base_url, external_id)
 for non-null IDs. The reserved subscription://codex source never enters routing.
-Status 0 indicates unknown HTTP status. Times remain NULL. Independent
+Subscription rows get a synthetic status of 200. The start boundary is the
+task start or the previous usage timestamp, advanced to the last matching
+tool result before generation. Match by call ID and ignore overlapping
+background activity. Use the earliest Reasoning or AgentMessage start in
+that interval for TTFT and the current usage timestamp for completion.
+Estimate TPS from output tokens divided by elapsed seconds after first output.
+
+When the first output timestamp is missing, use the median observed TTFT in
+the same turn and refine it at turn end. If none exists, use the turn TTFT
+when available. Only for subscription rows, SQLite stores these imputed TTFTs
+as negative milliseconds. Request details return the absolute value, using
+full elapsed time for TPS if TTFT is missing or too large. Rankings exclude
+inferred, missing and invalid TTFTs before selecting the latest five samples.
+Performance rankings sample subscription responses separately and
+return `base_url: "subscription://codex"` and `tps_estimated: true` for them. Independent
 [standard API rates](https://developers.openai.com/api/docs/pricing) in
 gateway/stats/codex.py use the short cache-write tier where applicable.
 Unknown rates contribute zero and never enter the proxy pricing queue.
@@ -239,7 +256,9 @@ Formulas:
 - Non-streaming requests have no observable TTFT, so 3 s is assumed when
   estimating TPS (no offset when duration ≤ 3 s).
 - `model-tps` reports the median per-request TPS and the median observed TTFT
-  across each model's latest five eligible requests that day. The legacy field
+  across each model's latest five eligible requests that day, ordered by event
+  time and then row ID. Ordinary providers share a pool per model, distinct
+  from Codex even if their model names are identical. The legacy field
   `avg_ttft_ms` holds the TTFT median, or `null` if none were observed.
 
 Read-only APIs (times use the server's local timezone; `to` is inclusive of its

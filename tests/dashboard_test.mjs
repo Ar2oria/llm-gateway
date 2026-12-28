@@ -137,3 +137,40 @@ assert.equal(usageCost(summarize([{ ...sub, cost: 0 }])), "未计价");
 assert.equal(usageCost(summarize([base])), "$0.25");
 assert.equal(providerModelCount({ name: sub.base_url }, [sub, sub, base]), 1);
 assert.equal(providerModelCount({ name: base.base_url }, [sub, base]), "历史");
+
+const { performanceRows, rankedPerformance } = new Function(
+  source + "\nreturn {performanceRows, rankedPerformance}",
+)();
+const apiSame = { ...sub, base_url: "https://proxy", calls: 12 };
+const subSample = { model: sub.model, base_url: sub.base_url, tps_estimated: true,
+  tps: 41, avg_ttft_ms: 90, samples: 5 };
+const apiSample = { model: sub.model, tps: 85, avg_ttft_ms: 200, samples: 5 };
+const same = performanceRows([apiSame, sub, sub], [subSample, apiSample], ["idle", sub.model]);
+assert.equal(same.length, 3);
+assert.deepEqual(same.map(r => [r.name, r.calls, r.speed?.tps, r.sourceUrl]), [
+  [sub.model, 12, 85, "https://proxy"], [sub.model, 6, 41, "subscription://codex"], ["idle", 0, undefined, ""],
+]);
+assert.equal(performanceRows([apiSame], [subSample])[0].speed, undefined);
+assert.equal(performanceRows([sub], [apiSample])[0].speed, undefined);
+assert.deepEqual(rankedPerformance(same, "ttft").map(r => r.speed.tps), [41, 85]);
+assert.deepEqual(rankedPerformance(same, "tps").map(r => r.speed.tps), [85, 41]);
+const lowTraffic = Array.from({length: 4}, (_, i) =>
+  ({ name: "model" + i, calls: 5 - i, speed: { tps: 100 + i } }));
+assert.deepEqual(rankedPerformance([...same, ...lowTraffic], "tps").map(r => r.speed.tps),
+  [102, 101, 100, 85, 41]);
+
+const { shareContents } = new Function("escapeHtml", source + "\nreturn {shareContents}")(
+  text => String(text).replaceAll("<", "&lt;"),
+);
+const pieces = [
+  { name: "model<a", index: 2, value: 75000001, color: "blue" },
+  { name: "其他模型", index: -1, value: 24999999, color: "red" },
+];
+const donut = shareContents(pieces, 100000000, false);
+assert.match(donut, /<circle data-index="2"/);
+assert.match(donut, /<circle data-index="-1"/);
+assert.ok(donut.includes("model&lt;a · 75,000,001 Token · 75.0%"));
+assert.ok(donut.includes("其他模型 · 24,999,999 Token · 25.0%"));
+assert.ok(donut.includes("100,000,000 Token"));
+const dollar = shareContents([{ ...pieces[0], value: 0.125 }], 0.125, true);
+assert.ok(dollar.includes("$0.125000 · 100.0%"));

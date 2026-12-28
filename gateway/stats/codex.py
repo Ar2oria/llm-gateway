@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime
 
+from gateway.stats.codex_timing import TurnTimeline, timestamp_ms
 from gateway.stats.pricing import Pricing
 
 _PLANS = {
@@ -69,16 +69,25 @@ class CodexParser:
         self.official = False
         self.skipped = Counter()
         self.pending: list[dict] = []
+        self.timings: dict[str, tuple[int | None, int | None]] = {}
         self._reset("")
 
     def _reset(self, turn: str) -> None:
         self.skipped["unconfirmed"] += len(self.pending)
         self.pending.clear()
+        self.timeline = TurnTimeline()
         self.turn = turn
         self.model = ""
         self.effort = ""
         self.confirmed = False
         self.blocked = False
+
+    def _publish(self, rows: list[dict]) -> list[dict]:
+        # Only confirmed, in-scope usage can update existing SQLite rows.
+        for row in rows:
+            ident = row["external_id"]
+            self.timings[ident] = self.timeline.publish(ident)
+        return rows
 
     def feed(self, record: dict) -> list[dict]:
         if not isinstance(record, dict) or not isinstance(record.get("payload"), dict):
@@ -99,12 +108,23 @@ class CodexParser:
         if event == "task_started" or kind == "turn_context":
             if turn != self.turn:
                 self._reset(turn)
+            if event == "task_started" and not self.timeline.samples:
+                self.timeline.boundary = timestamp_ms(record.get("timestamp"))
             if kind == "turn_context":
                 self.model = _text(data.get("model"))
                 self.effort = _text(data.get("effort"))
         elif event in ("task_complete", "turn_aborted", "turn_complete"):
             if not turn or turn == self.turn:
+                self.timings.update(self.timeline.fallback(data.get("time_to_first_token_ms")))
                 self._reset("")
+            return []
+        elif event == "item_completed" or kind == "response_item":
+            if (self.turn and not self.blocked and (not turn or turn == self.turn)
+                    and data.get("thread_id", self.thread_id) == self.thread_id):
+                if kind == "response_item":
+                    self.timeline.tool(data, record.get("timestamp"))
+                else:
+                    self.timeline.item(data)
             return []
         elif event != "token_count" and kind != "token_usage_record":
             return []
@@ -127,29 +147,25 @@ class CodexParser:
         if plan is not None:
             self.confirmed = True
             rows, self.pending = self.pending, []
-            return rows
+            return self._publish(rows)
         if kind == "token_usage_record":
             row = self._response(record.get("timestamp"), data)
             if row is None:
                 self.skipped["invalid_or_old"] += 1
             elif self.confirmed:
-                return [row]
+                return self._publish([row])
             else:
                 self.pending.append(row)
         return []
 
     def _response(self, timestamp: object, data: dict) -> dict | None:
-        try:
-            dt = datetime.fromisoformat(_text(timestamp))
-            if dt.tzinfo is None:
-                return None
-            ts = dt.timestamp()
-        except (ValueError, OverflowError, OSError):
+        end = timestamp_ms(timestamp)
+        if end is None:
             return None
         model = _text(data.get("model")) or self.model
         response_id = _text(data.get("response_id"))
         usage = data.get("usage")
-        if ts < self.since or not model or not response_id or not isinstance(usage, dict):
+        if not model or not response_id or not isinstance(usage, dict):
             return None
         prompt = usage.get("input_tokens")
         read = usage.get("cached_input_tokens", 0)
@@ -162,7 +178,11 @@ class CodexParser:
         net = total - output - read - write
         if net < 0 or total not in (prompt + output, prompt + write + output):
             return None
-        return dict(ts=int(ts), model=model, external_id=response_id,
+        # A pre-enable response can anchor the first newly imported request.
+        self.timeline.response(response_id, end)
+        if end < self.since * 1000:
+            return None
+        return dict(ts=end // 1000, model=model, external_id=response_id,
                     input_tokens=net, cache_read_tokens=read, cache_write_tokens=write,
                     output_tokens=output, reasoning_effort=self.effort or None,
                     cost_usd=_estimate(model, net, read, write, output))

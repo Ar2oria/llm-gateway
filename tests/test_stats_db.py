@@ -346,14 +346,52 @@ def test_codex_replay(tmp_path):
                cache_read_tokens=2, cache_write_tokens=0, reasoning_effort="high", cost_usd=0.123)
     db.insert_codex([row])
     db.close()
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE requests SET status=0 WHERE external_id='a'")
     db = StatsDb(path)
+    assert db.list_requests(0, 200, "subscription://codex", None, 10, 0)[0][0]["status"] == 200
     db.insert_codex([dict(row, cost_usd=4.0)])
     items, total = db.list_requests(0, 200, "subscription://codex", None, 10, 0)
     assert total == 1 and items[0]["cost_usd"] == 0.123
-    assert items[0]["tps"] is None and items[0]["status"] == 0
+    assert items[0]["tps"] is None and items[0]["status"] == 200
     assert db.codex_models() == ["m1"]
     assert len(db.pending()) == 2
     with pytest.raises(sqlite3.IntegrityError):
         db.insert_codex([dict(row, external_id="b"), dict(row, external_id="c", model=None)])
     assert db.list_requests(0, 200, None, None, 10, 0)[1] == 3
+    db.close()
+
+
+def test_codex_timing_repair_does_not_insert_or_reprice(tmp_path):
+    db = StatsDb(tmp_path / "usage.db")
+    _seed(db, 123, status=502)
+    db.insert_codex([dict(ts=123, model="m1", external_id="r", input_tokens=10,
+                          output_tokens=30, cache_read_tokens=4, cache_write_tokens=0,
+                          reasoning_effort="high", cost_usd=1.25)])
+    db.update_codex_timings({"r": (5000, 2000), "unknown": (3000, 1000)})
+    db.update_codex_timings({"r": (5000, None)})
+    items, count = db.list_requests(0, 200, None, None, 10, 0)
+    assert count == 2
+    sub, proxy = items
+    assert (sub["ttft_ms"], sub["tps"], sub["tps_estimated"], sub["cost_usd"]) == (2000, 10, True, 1.25)
+    assert proxy["status"] == 502 and proxy["duration_ms"] is None
+    db.close()
+
+
+def test_codex_inferred_ttft_is_decoded_only_in_details(tmp_path):
+    db = StatsDb(tmp_path / "usage.db")
+    for i in range(5):
+        db.insert(ts=10+i, base_url="subscription://codex", model="m1", input_tokens=10,
+                  cache_read_tokens=0, cache_write_tokens=0, output_tokens=100,
+                  duration_ms=2000, ttft_ms=1000, status=200)
+    for i, ttft in enumerate([-500, -3000, None, 2000, 3000]):
+        db.insert(ts=20+i, base_url="subscription://codex", model="m1", input_tokens=10,
+                  cache_read_tokens=0, cache_write_tokens=0, output_tokens=100,
+                  duration_ms=2000, ttft_ms=ttft, status=200)
+    items, _ = db.list_requests(0, 50, None, None, 10, 0)
+    assert items[4]["ttft_ms"] == 500 and items[4]["tps"] == 66.7
+    assert items[3]["ttft_ms"] == 3000 and items[3]["tps"] == 50
+    assert all(i["tps_estimated"] for i in items)
+    sample, = db.model_tps(0, 50)
+    assert sample["tps"] == 100 and sample["avg_ttft_ms"] == 1000
     db.close()

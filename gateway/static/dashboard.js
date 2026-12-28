@@ -134,6 +134,34 @@ function groupUsage(records, key, include = []) {
     (a, b) => b.calls - a.calls,
   );
 }
+// Ordinary endpoints share one sample pool per model. Codex estimates
+// keep a separate identity throughout ranking and drill-down.
+function performanceRows(records, speeds, include = []) {
+  const api = [], sub = [], urls = new Map();
+  for (const row of records) {
+    if (row.base_url === CODEX_URL) sub.push(row);
+    else {
+      api.push(row);
+      if (!urls.has(row.model)) urls.set(row.model, row.base_url);
+      else if (urls.get(row.model) !== row.base_url) urls.set(row.model, "");
+    }
+  }
+  const subscriptions = groupUsage(sub, "model");
+  const subNames = new Set(subscriptions.map(g => g.name));
+  const ordinary = groupUsage(api, "model", include.filter(name => !subNames.has(name)));
+  const apiSpeed = new Map(), subSpeed = new Map();
+  for (const p of speeds) (p.base_url === CODEX_URL ? subSpeed : apiSpeed).set(p.model, p);
+  return [...ordinary, ...subscriptions].map(g => ({
+    ...g,
+    speed: (g.subscriptionOnly ? subSpeed : apiSpeed).get(g.name),
+    sourceUrl: g.subscriptionOnly ? CODEX_URL : subNames.has(g.name) ? urls.get(g.name) || "" : "",
+  })).sort((a, b) => b.calls - a.calls);
+}
+function rankedPerformance(rows, sort) {
+  return rows.filter(r => r.speed).slice(0, 5).sort((a, b) =>
+    sort === "tps" ? b.speed.tps - a.speed.tps
+      : (a.speed.avg_ttft_ms ?? Infinity) - (b.speed.avg_ttft_ms ?? Infinity));
+}
 function endpointLabel(url) {
   if (url === CODEX_URL) return endpointName(url);
   try {
@@ -266,6 +294,26 @@ const compact = (v) =>
   v >= 1e6 ? (v / 1e6).toFixed(2) + "M" : v >= 1000 ? (v / 1000).toFixed(1) + "K" : num(v);
 const percent = (v) => (v === null ? "—" : (v * 100).toFixed(1) + "%");
 const money = (v, digits = 2) => "$" + v.toFixed(v > 0 && v < 0.01 ? 6 : digits);
+function shareContents(slices, total, costs) {
+  const exact = v => costs ? money(v, 6) : num(v) + " Token";
+  let end = 0;
+  const arcs = [], labels = [];
+  for (const { name, index, value, color } of slices) {
+    const start = end, fraction = value / total;
+    end += fraction * 100;
+    const gap = slices.length === 1 ? 0 : Math.min(0.48, fraction * 24);
+    const title = `${escapeHtml(name)} · ${exact(value)} · ${percent(fraction)}`;
+    arcs.push(`<circle data-index="${index}" cx="50" cy="50" r="45" pathLength="100"
+      stroke="${color}" stroke-dasharray="${end - start - gap} 100" stroke-dashoffset="${-start}"/>`);
+    labels.push(`<button data-index="${index}" aria-label="${title}" style="--ink:${color}">
+      <i></i><span>${escapeHtml(name)}</span><b>${percent(fraction)}</b></button>`);
+  }
+  return `<div class="share-ring">
+    <svg viewBox="0 0 100 100" aria-hidden="true"><g transform="rotate(-90 50 50)" fill="none" stroke-width="10">${arcs.join("")}</g></svg>
+    <div data-total="${exact(total)}"><strong>${costs ? money(total) : compact(total)}</strong><small>${costs ? "USD" : "Tokens"}</small></div>
+  </div><div class="share-labels">${labels.join("")}</div>
+  <div class="flow-tip share-tip" role="tooltip" hidden></div>`;
+}
 function tpsText(p) {
   if (p?.tps == null) return "—";
   return (p.tps_estimated ? "≈" : "") + p.tps.toFixed(1);
@@ -305,7 +353,7 @@ let beginDate = todayStr(),
   modelFilter = [];
 let overview = null,
   providers = [],
-  dailySpeed = new Map(),
+  dailySpeed = [],
   speedSort = "tps",
   speedError = false;
 let sortUsage = "calls",
@@ -354,16 +402,12 @@ function statsEndpoints() {
   return [...endpoints, { base_url: CODEX_URL, models: codexInfo.models.map(name => ({ name })) }];
 }
 function subscriptionControl() {
-  const { enabled, writable, state, message } = codexInfo || {};
-  const status = { watching: "监听中", syncing: "同步中", waiting: "等待日志", error: "同步异常" };
-  const text = codexSaving ? "保存中" : message || status[state] || (codexInfo ? "" : "状态不可用");
-  return `<div class="subscription-toggle">
-    <label><input type="checkbox" role="switch" ${enabled ? "checked" : ""}
-       ${!writable || codexSaving ? "disabled" : ""} onchange="toggleCodex(this.checked)">
-       同步 Codex 官方订阅</label>
-    <small data-state="${escapeAttr(state || "")}" aria-live="polite">${escapeHtml(text)}</small>
-    <small class="subscription-help">启用时补录最近 10 个线程，关闭后保留已同步记录</small>
-  </div>`;
+  const { enabled, writable } = codexInfo || {};
+  return `<label class="subscription-toggle">
+    <input type="checkbox" role="switch" ${enabled ? "checked" : ""}
+      ${!writable || codexSaving ? "disabled" : ""} onchange="toggleCodex(this.checked)">
+    同步 Codex 官方订阅
+  </label>`;
 }
 async function toggleCodex(enabled) {
   if (codexSaving) return;
@@ -532,7 +576,7 @@ async function loadDashboard(id) {
     if (id !== fetchId) return;
     overview = data;
     speedError = !speeds;
-    dailySpeed = new Map((speeds || []).map((p) => [p.model, p]));
+    dailySpeed = speeds || [];
     providers = groupUsage(data.rows, "base_url", [
       ...endpoints.map((e) => e.base_url),
       ...(currentTab === "detail" && detailUrl ? [detailUrl] : []),
@@ -586,29 +630,26 @@ function showEndpoint(i) {
   costMode = false;
   switchTab("detail");
 }
-function openPerformance(i) {
-  const model = homeModels()[i].name;
-  detailUrl = "";
+function openPerformanceModel(model, sourceUrl) {
+  detailUrl = sourceUrl;
   modelFilter = [model];
   beginDate = endDate = todayStr();
   costMode = false;
   switchTab("detail");
 }
+function openPerformance(i) {
+  const { name, sourceUrl } = homeModels()[i];
+  openPerformanceModel(name, sourceUrl);
+}
+function performanceLabel(name, subscription) {
+  return `<span>${escapeHtml(name)}</span>${subscription ? '<span class="badge sub-badge">订阅</span>' : ""}`;
+}
 function homeModels() {
-  return groupUsage(overview.rows, "model")
-    .filter((p) => dailySpeed.has(p.name))
-    .slice(0, 5)
-    .sort((a, b) => {
-      const x = dailySpeed.get(a.name),
-        y = dailySpeed.get(b.name);
-      return speedSort === "tps"
-        ? y.tps - x.tps
-        : (x.avg_ttft_ms ?? Infinity) - (y.avg_ttft_ms ?? Infinity);
-    });
+  return rankedPerformance(performanceRows(overview.rows, dailySpeed), speedSort);
 }
 function speedPanel() {
   const list = homeModels(),
-    max = Math.max(1, ...list.map((item) => dailySpeed.get(item.name).tps));
+    max = Math.max(1, ...list.map(item => item.speed.tps));
   const heading = `<div class="group"><h2>模型性能</h2><div class="row">${action(tpsLogScale ? "对数刻度" : "线性刻度", "toggleScale()", "scale")}${link("全部模型", "showEndpoint(-1)")}</div></div>
  <div class="statrow heading"><span>模型</span><button onclick="sortSpeed('ttft')">TTFT ${speedSort === "ttft" ? "↑" : ""}</button><button onclick="sortSpeed('tps')">输出速度 (tok/s) ${speedSort === "tps" ? "↓" : ""}</button></div>`;
   if (!list.length)
@@ -619,10 +660,9 @@ function speedPanel() {
   return (
     heading +
     list
-      .map(({ name }, i) => {
-        const p = dailySpeed.get(name);
+      .map(({ name, speed: p, subscriptionOnly }, i) => {
         const width = 100 * (tpsLogScale ? Math.log1p(p.tps) / Math.log1p(max) : p.tps / max);
-        return `<button class="statrow" title="${escapeHtml(name)} · ${p.samples} 次采样" onclick="openPerformance(${i})"><span class="cell">${icon("cube")}<span>${escapeHtml(name)}</span></span><span>${latency(p)}</span><div class="speed"><div class="track"><div class="fill" style="width:${width}%"></div></div><span>${tpsText(p)}</span></div></button>`;
+        return `<button class="statrow" title="${escapeHtml(name)} · ${p.samples} 次采样" onclick="openPerformance(${i})"><span class="cell">${icon("cube")}${performanceLabel(name, subscriptionOnly)}</span><span>${latency(p)}</span><div class="speed"><div class="track"><div class="fill" style="width:${width}%"></div></div><span>${tpsText(p)}</span></div></button>`;
       })
       .join("") +
     '<div class="note">按请求量选取有采样的前 5 个模型 · 两项均取今日最近 5 次有效请求的中位数</div>'
@@ -1040,7 +1080,6 @@ function renderFlow({ buckets, tracks }) {
 function modelShare(total) {
   const costs = metric === null && costMode;
   const key = costs ? "cost" : "tokens";
-  const format = costs ? money : compact;
   const heading = `<h2>模型${costs ? "成本" : " Token "}占比</h2>`;
   if (!total[key])
     return `<section class="model-share panel">${heading}<div class="empty">${costs ? (total.pending ? "等待计价" : "暂无已计成本") : "暂无用量"}</div></section>`;
@@ -1056,29 +1095,45 @@ function modelShare(total) {
       [key]: groups.slice(shown.length).reduce((sum, g) => sum + g[key], 0),
     });
   }
-  let end = 0;
-  const segments = shown.map((g, i) => {
-    const start = end;
-    end += (g[key] / total[key]) * 100;
-    const color = flowColors[i];
-    const gap = shown.length === 1 ? 0 : Math.min(0.48, (end - start) * 0.24);
-    return `${color} ${start}% ${end - gap}%, var(--panel) ${end - gap}% ${end}%`;
-  });
   const names = modelChoices("");
+  const slices = shown.map((g, i) => ({
+    name: g.name, index: g.other ? -1 : names.indexOf(g.name), value: g[key], color: flowColors[i],
+  }));
   return `<section class="model-share panel">${heading}<div class="share-contents">
-    <div class="share-ring" style="background:conic-gradient(${segments.join(",")})">
-      <div><strong>${format(total[key])}</strong><small>${costs ? "USD" : "Tokens"}</small></div>
-    </div>
-    <div class="share-labels">${shown
-      .map(
-        (
-          g,
-          i,
-        ) => `<button title="${escapeHtml(g.name)} · ${costs ? money(g.cost, 6) : num(g.tokens) + " Token"}" style="--ink:${flowColors[i]}" onclick="openShareModel(${g.other ? -1 : names.indexOf(g.name)})">
-      <i></i><span>${escapeHtml(g.name)}</span><b>${percent(g[key] / total[key])}</b></button>`,
-      )
-      .join("")}</div>
+    ${shareContents(slices, total[key], costs)}
   </div></section>`;
+}
+
+function bindShare(share, select) {
+  if (!share) return;
+  const tip = share.querySelector(".share-tip");
+  const labels = new Map([...share.querySelectorAll("button[data-index]")].map(b => [b.dataset.index, b]));
+  const hide = () => { tip.hidden = true; };
+  const show = e => {
+    const target = e.target.closest("[data-index], [data-total]");
+    if (!target) return hide();
+    const label = labels.get(target.dataset.index);
+    const text = label?.getAttribute("aria-label") ?? target.dataset.total;
+    if (tip.textContent !== text) tip.textContent = text;
+    tip.hidden = false;
+    const box = share.getBoundingClientRect();
+    const focus = e.type === "focus" ? target.getBoundingClientRect() : null;
+    const x = (focus ? focus.left : e.clientX) - box.left;
+    const y = (focus ? focus.top : e.clientY) - box.top;
+    tip.style.left = Math.max(0, Math.min(x + 12, box.width - tip.offsetWidth)) + "px";
+    tip.style.top = (box.top + y > tip.offsetHeight + 12 ? y - tip.offsetHeight - 10 : y + 14) + "px";
+  };
+  share.onpointermove = show;
+  share.onpointerleave = hide;
+  for (const button of labels.values()) {
+    button.onfocus = show;
+    button.onblur = hide;
+  }
+  share.onkeydown = e => { if (e.key === "Escape") hide(); };
+  share.onclick = e => {
+    const target = e.target.closest("[data-index]");
+    if (target) select(Number(target.dataset.index));
+  };
 }
 
 function openShareModel(i) {
@@ -1137,6 +1192,7 @@ function usagePage() {
  </div><div class="cmp"><div class="between"><h2>接入点对比</h2><div class="row">${link("详细统计", "switchTab('stats')")}${link("按模型查看", "showEndpoint(-1)")}</div></div>
  ${table(headers, body)}</div></div>`;
   pollSubscription();
+  bindShare($("#dashboard .model-share .share-contents"), openShareModel);
   renderFlow(flow);
   if (metric === null) usageChart(overview.rows, "base_url", flow.buckets);
   else usageChart(overview.rows, "trend");
@@ -1239,9 +1295,9 @@ function bindModelDropdown(menu, selected, onChange) {
   filterOptions();
 }
 
-function detailRequests(i) {
+function detailRequests(i, provider) {
   const name = modelChoices(detailUrl)[i];
-  if (name !== undefined) openRequests(detailUrl, beginDate, endDate, [name]);
+  if (name !== undefined) openRequests(providers[provider]?.name || detailUrl, beginDate, endDate, [name]);
 }
 function modelPage() {
   const names = modelChoices(detailUrl);
@@ -1272,16 +1328,17 @@ function renderModelResults(names) {
       (!detailUrl || r.base_url === detailUrl) &&
       (!modelFilter.length || modelFilter.includes(r.model)),
   );
-  const models = groupUsage(filtered, "model", modelFilter.length ? modelFilter : names);
+  const models = performanceRows(filtered, dailySpeed, modelFilter.length ? modelFilter : names);
   const body = models
     .map((item) => {
-      const p = dailySpeed.get(item.name),
-        index = names.indexOf(item.name);
+      const p = item.speed,
+        index = names.indexOf(item.name),
+        provider = providers.findIndex(ep => ep.name === item.sourceUrl);
       return (
         rowOpen("toggleModel(" + index + ")") +
-        `<td>${escapeHtml(item.name)}</td><td>${num(item.calls)}</td><td>${num(item.tokens)}</td>
+        `<td>${performanceLabel(item.name, item.subscriptionOnly)}</td><td>${num(item.calls)}</td><td>${num(item.tokens)}</td>
     <td>${usageCost(item, 4)}</td><td>${percent(item.hit)}</td><td>${latency(p)}</td><td>${tpsText(p)}</td>
-    <td>${action("请求明细", "event.stopPropagation();detailRequests(" + index + ")", "link")}</td></tr>`
+    <td>${action("请求明细", "event.stopPropagation();detailRequests(" + index + "," + provider + ")", "link")}</td></tr>`
       );
     })
     .join("");

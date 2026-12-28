@@ -39,12 +39,18 @@ CREATE INDEX IF NOT EXISTS idx_requests_cost_null ON requests(cost_usd) WHERE co
 _ASSUMED_TTFT_MS = 3_000
 _TPS_SAMPLE_SQL = (
     "status = 200 AND output_tokens > 0"
-    " AND duration_ms IS NOT NULL AND duration_ms > 0 AND duration_ms >= output_tokens"
+    " AND duration_ms IS NOT NULL AND duration_ms > 0"
+    " AND (duration_ms >= output_tokens OR base_url = ?)"
 )
 
 
-def _decode_tps(output_tokens: int, duration_ms: int, ttft_ms: int | None) -> tuple[float, bool]:
+def _decode_tps(output_tokens: int, duration_ms: int, ttft_ms: int | None,
+                *, subscription: bool = False) -> tuple[float, bool]:
     """Return unrounded tokens/s and whether the decode time was estimated."""
+    if subscription:
+        # A fallback TTFT may be longer than this particular response.
+        decode_ms = duration_ms - ttft_ms if ttft_ms and 0 < ttft_ms < duration_ms else duration_ms
+        return output_tokens * 1000 / decode_ms, True
     if ttft_ms is not None and 0 < ttft_ms < duration_ms:
         offset = ttft_ms
         estimated = False
@@ -90,6 +96,9 @@ class StatsDb:
             self._conn.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_requests_external_id "
                 "ON requests(base_url, external_id) WHERE external_id IS NOT NULL")
+            self._conn.execute(
+                "UPDATE requests SET status = 200 WHERE base_url = ? AND status <> 200",
+                (CODEX_SUBSCRIPTION,))
 
     def insert_codex(self, rows: list[dict]) -> None:
         """Freeze API equivalents here so the proxy pricing worker never sees them."""
@@ -100,9 +109,20 @@ class StatsDb:
                     cache_write_tokens, output_tokens, reasoning_effort, cost_usd, status, client_protocol
                 ) VALUES (
                     :base_url, :ts, :model, :external_id, :input_tokens, :cache_read_tokens,
-                    :cache_write_tokens, :output_tokens, :reasoning_effort, :cost_usd, 0, 'openai_responses'
+                    :cache_write_tokens, :output_tokens, :reasoning_effort, :cost_usd, 200, 'openai_responses'
                 ) ON CONFLICT(base_url, external_id) WHERE external_id IS NOT NULL DO NOTHING""",
                 (dict(r, base_url=CODEX_SUBSCRIPTION) for r in rows),
+            )
+
+    def update_codex_timings(self, timings: dict[str, tuple[int | None, int | None]]) -> None:
+        """Only amend existing responses. Replaying a turn must never reprice it."""
+        with self._lock, self._conn:
+            self._conn.executemany(
+                """UPDATE requests SET duration_ms = COALESCE(?, duration_ms),
+                          ttft_ms = COALESCE(?, ttft_ms)
+                   WHERE base_url = ? AND external_id = ?""",
+                ((duration, ttft, CODEX_SUBSCRIPTION, ident)
+                 for ident, (duration, ttft) in timings.items()),
             )
 
     def codex_models(self) -> list[str]:
@@ -343,14 +363,19 @@ class StatsDb:
                 " client_protocol, upstream_protocol, reasoning_effort, duration_ms, ttft_ms,"
                 f" ({_TPS_SAMPLE_SQL}) AS tps_eligible"
                 f" FROM requests WHERE {where} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?",
-                args + [limit, offset],
+                [CODEX_SUBSCRIPTION, *args, limit, offset],
             ).fetchall()
         items = []
         for row in rows:
             item = dict(row)
+            subscription = item["base_url"] == CODEX_SUBSCRIPTION
+            if subscription and item["ttft_ms"] is not None:
+                # Only SQLite sees the negative marker for an imputed TTFT.
+                item["ttft_ms"] = abs(item["ttft_ms"])
             if item.pop("tps_eligible"):
                 tps, estimated = _decode_tps(
-                    item["output_tokens"], item["duration_ms"], item["ttft_ms"])
+                    item["output_tokens"], item["duration_ms"], item["ttft_ms"],
+                    subscription=subscription)
                 item["tps"] = round(tps, 1)
                 item["tps_estimated"] = estimated
             else:
@@ -361,39 +386,40 @@ class StatsDb:
 
     def model_tps(self, start_ts: int, end_ts: int, samples: int = 5,
                   base_url: str | None = None) -> list[dict]:
-        """Median decode TPS and TTFT over each model's last `samples` requests
-        (within [start_ts, end_ts)). Decode TPS = output / (duration - ttft) —
-        excluding time-to-first-token so short responses aren't skewed by TTFT.
-        Rows without ttft (non-streaming — TTFT unobservable) subtract an
-        assumed 3s observed TTFT instead; the offset collapses to 0 when the
-        duration doesn't exceed it.
+        """Take the latest eligible responses by event time, even after a backfill.
 
-        Models with fewer than `samples` usable requests (status 200, output>0,
-        duration recorded) are omitted. The legacy API key avg_ttft_ms holds
-        the median observed TTFT (including queueing), or None if missing."""
+        Group ordinary endpoints by model as before. Codex estimates always
+        have their own sample pool, including when a proxy uses the same name.
+        Filter missing, inferred and invalid TTFTs before taking the latest N.
+        """
         with self._lock:
             rows = self._conn.execute(
-                "SELECT model, output_tokens, duration_ms, ttft_ms FROM ("
-                "  SELECT model, output_tokens, duration_ms, ttft_ms,"
-                "         ROW_NUMBER() OVER (PARTITION BY model ORDER BY id DESC) AS rn"
+                "SELECT model, base_url, output_tokens, duration_ms, ttft_ms FROM ("
+                "  SELECT model, base_url, output_tokens, duration_ms, ttft_ms,"
+                "         ROW_NUMBER() OVER (PARTITION BY model, base_url = ?"
+                "                            ORDER BY ts DESC, id DESC) AS rn"
                 "  FROM requests"
                 "  WHERE ts >= ? AND ts < ? AND (? IS NULL OR base_url = ?)"
                 f"    AND {_TPS_SAMPLE_SQL}"
+                "    AND (base_url <> ? OR (ttft_ms > 0 AND ttft_ms < duration_ms))"
                 ") WHERE rn <= ?",
-                (start_ts, end_ts, base_url, base_url, samples),
+                (CODEX_SUBSCRIPTION, start_ts, end_ts, base_url, base_url,
+                 CODEX_SUBSCRIPTION, CODEX_SUBSCRIPTION, samples),
             ).fetchall()
-        by_model: dict[str, list[tuple[float, int | None]]] = {}
-        for model, out_tokens, duration_ms, ttft_ms in rows:
-            tps, _ = _decode_tps(out_tokens, duration_ms, ttft_ms)
-            by_model.setdefault(model, []).append((tps, ttft_ms))
+        by_model: dict[tuple[str, bool], list[tuple[float, int | None]]] = {}
+        for model, url, out_tokens, duration_ms, ttft_ms in rows:
+            subscription = url == CODEX_SUBSCRIPTION
+            tps, _ = _decode_tps(out_tokens, duration_ms, ttft_ms, subscription=subscription)
+            by_model.setdefault((model, subscription), []).append((tps, ttft_ms))
         result = []
-        for model, entries in by_model.items():
+        for (model, subscription), entries in by_model.items():
             if len(entries) < samples:
                 continue
             recent = entries[:samples]
             ttfts = [t for _, t in recent if t is not None]
             result.append({
                 "model": model,
+                **({"base_url": CODEX_SUBSCRIPTION, "tps_estimated": True} if subscription else {}),
                 "tps": round(median(tps for tps, _ in recent), 1),
                 "samples": len(recent),
                 "avg_ttft_ms": float(median(ttfts)) if ttfts else None,

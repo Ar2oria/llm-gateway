@@ -1305,8 +1305,11 @@ def test_codex_shutdown(tmp_path, monkeypatch):
         return row("token_usage_record", response_id=name, thread_id=thread, turn_id="t",
                    usage=dict(input_tokens=50, cached_input_tokens=30, output_tokens=5, total_tokens=55))
     log.write_text(row("session_meta", id=thread, model_provider="openai")
+                   + row("event_msg", type="task_started", turn_id="t").replace("12:00:00", "11:59:58")
                    + row("turn_context", turn_id="t", model="gpt-5.4", effort="high")
-                   + response("a") + row("event_msg", type="token_count", rate_limits={"plan_type": "plus"}))
+                   + response("a") + row("event_msg", type="token_count", rate_limits={"plan_type": "plus"})
+                   + row("event_msg", type="task_complete", turn_id="t", duration_ms=2000,
+                         time_to_first_token_ms=1000))
     path = tmp_path / "config.json"
     path.write_text(json.dumps({"server": {"api_key": "k", "codex_subscription_enabled": True}}))
     detail = "/admin/api/requests?from=2026-12-27&to=2026-12-29&base_url=subscription://codex"
@@ -1321,10 +1324,15 @@ def test_codex_shutdown(tmp_path, monkeypatch):
             data = client.get(detail).json()
             assert data["total"] == 1 and data["totals"]["input"] == 20
             assert data["items"][0]["cost_usd"] > 0
+            item = data["items"][0]
+            assert (item["status"], item["duration_ms"], item["ttft_ms"]) == (200, 2000, 1000)
+            assert item["tps"] == 5 and item["tps_estimated"]
             assert client.get("/v1/models").json() == {"data": []}
             if restart:
                 assert client.put(_CODEX, json={"enabled": False}).json()["state"] == "off"
                 with log.open("a") as out:
-                    out.write(response("b"))
+                    out.write(row("turn_context", turn_id="t2", model="gpt-5.4")
+                              + row("event_msg", type="token_count", rate_limits={"plan_type": "plus"})
+                              + response("b").replace('"turn_id": "t"', '"turn_id": "t2"'))
                 assert client.get(detail).json()["total"] == 1
         assert app.state.codex_sync.state == "off"

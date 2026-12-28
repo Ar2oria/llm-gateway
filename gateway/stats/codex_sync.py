@@ -26,6 +26,7 @@ logger = logging.getLogger("llm-gateway.codex")
 _UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 _NAME = re.compile(rf"(rollout-.+?-({_UUID})(?:_{_UUID})?)\.jsonl(?:\.zst)?")
 _RECHECK = 600
+_POLL_PLAIN = 5
 
 
 @dataclass(frozen=True)
@@ -49,7 +50,9 @@ class Cursor:
             data = event.get("payload")
             if isinstance(data, dict) and data.get("type") == "token_count" and data.get("rate_limits"):
                 kind = "plan"
-        if kind in ("session_meta", "turn_context", "plan", "token_usage_record"):
+            elif isinstance(data, dict) and data.get("type") == "task_started":
+                kind = "task_started"
+        if kind in ("session_meta", "task_started", "turn_context", "plan", "token_usage_record"):
             self.checks[kind] = (self.offset - len(line), len(line), hash(line))
         tail = line[-1024:]
         self.checks["tail"] = (self.offset - len(tail), len(tail), hash(tail))
@@ -73,6 +76,7 @@ class RolloutReader:
         self.since = since
         self.stop = stop or threading.Event()
         self.known: dict[Path, Stamp] = {}
+        self.plain_files: set[Path] = set()
         self.cursors: dict[Path, Cursor] = {}
         self.failed: set[Path] = set()
         self.scan_failed = False
@@ -124,9 +128,12 @@ class RolloutReader:
             if stamp is None:
                 self.known.pop(path, None)
                 self.cursors.pop(path, None)
+                self.plain_files.discard(path)
                 self.failed.discard(path)
             elif stamp != self.known.get(path) or path in self.failed:
                 stamps[path] = stamp
+                if path.suffix == ".jsonl":
+                    self.plain_files.add(path)
 
         if self.history is None:
             # Freeze this set even if the first import fails. Later moves and
@@ -178,6 +185,16 @@ class RolloutReader:
                 cursor = Cursor(CodexParser(thread, 0 if name in self.history else self.since))
 
             rows = []
+            timings = cursor.parser.timings
+
+            def flush() -> None:
+                if rows:
+                    self.db.insert_codex(rows)
+                    rows.clear()
+                if timings:
+                    self.db.update_codex_timings(timings)
+                    timings.clear()
+
             before = cursor.parser.skipped.copy()
             for line in source:
                 if self.stop.is_set():
@@ -192,11 +209,10 @@ class RolloutReader:
                     continue
                 cursor.remember(event, line)
                 rows.extend(cursor.parser.feed(event))
-                if len(rows) >= 100:
-                    self.db.insert_codex(rows)
-                    rows.clear()
-            if rows and not self.stop.is_set():
-                self.db.insert_codex(rows)
+                if len(rows) >= 100 or len(timings) >= 100:
+                    flush()
+            if not self.stop.is_set():
+                flush()
             skipped = cursor.parser.skipped - before
             if skipped:
                 logger.info("Codex skipped records %s", dict(skipped))
@@ -257,7 +273,7 @@ class CodexSync:
         events = watchfiles.awatch(*roots, recursive=True, stop_event=self._stop,
                                     debounce=500, step=100, rust_timeout=500,
                                     yield_on_timeout=True, watch_filter=None, ignore_permission_denied=True)
-        check_at = retry_at = roots_at = 0.0
+        check_at = poll_at = retry_at = roots_at = 0.0
         delay = 2
         self.state = "syncing"
         async with aclosing(events):
@@ -273,8 +289,15 @@ class CodexSync:
                 if now >= check_at or any(not _NAME.fullmatch(p.name) for p in paths):
                     await asyncio.to_thread(reader.reconcile)
                     check_at = now + _RECHECK
-                elif paths:
-                    await asyncio.to_thread(reader.changed, paths)
+                    poll_at = now + _POLL_PLAIN
+                else:
+                    # FSEvents can delay append notifications until the writer closes.
+                    # Check known paths only, including older threads resumed in place.
+                    if now >= poll_at:
+                        paths.update(reader.plain_files - reader.failed)
+                        poll_at = now + _POLL_PLAIN
+                    if paths:
+                        await asyncio.to_thread(reader.changed, paths)
                 if (reader.scan_failed or reader.failed) and now >= retry_at:
                     if reader.scan_failed:
                         await asyncio.to_thread(reader.reconcile)
